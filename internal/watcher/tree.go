@@ -12,11 +12,23 @@ import (
 )
 
 // DirectoryTree gerencia o conjunto de diretórios vigiados recursivamente em memória.
+//
+// Duas travas, com papéis distintos:
+//   - opMu serializa as MUTAÇÕES (Add/Remove no fsnotify + mapa), de modo que
+//     AddDir, RemoveDir e Suspend nunca se intercalem e deixem um watch órfão
+//     ou um ponto cego. Pode ser segurada durante chamadas ao fsnotify porque
+//     o leitor dos eventos do fsnotify (Watcher.pump) jamais a toma.
+//   - mu protege só o mapa, para leituras rápidas (Has, List, Count), e NUNCA
+//     é segurada durante uma chamada ao fsnotify.
 type DirectoryTree struct {
+	opMu      sync.Mutex
 	mu        sync.RWMutex
 	dirs      map[string]bool
 	suspended bool
 	fsWatcher *fsnotify.Watcher
+	// root nunca é pulado; skip decide quais subpastas não vigiar.
+	root string
+	skip func(absPath string) bool
 }
 
 // NewDirectoryTree instancia um novo gerenciador de árvore de diretórios.
@@ -27,19 +39,30 @@ func NewDirectoryTree(fsWatcher *fsnotify.Watcher) *DirectoryTree {
 	}
 }
 
+// skipped informa se o diretório deve ficar fora do monitoramento.
+func (dt *DirectoryTree) skipped(path string) bool {
+	if dt.skip == nil {
+		return false
+	}
+	cleanPath := filepath.Clean(path)
+	if cleanPath == dt.root {
+		return false
+	}
+	return dt.skip(cleanPath)
+}
+
 // AddDir adiciona um único diretório ao monitor fsnotify e ao mapa interno.
 func (dt *DirectoryTree) AddDir(path string) error {
 	cleanPath := filepath.Clean(path)
 
-	dt.mu.Lock()
-	defer dt.mu.Unlock()
+	dt.opMu.Lock()
+	defer dt.opMu.Unlock()
 
+	dt.mu.RLock()
 	// Um evento em voo não pode reabrir um handle que Suspend acabou de devolver.
-	if dt.suspended {
-		return nil
-	}
-
-	if dt.dirs[cleanPath] {
+	skip := dt.suspended || dt.dirs[cleanPath]
+	dt.mu.RUnlock()
+	if skip {
 		return nil
 	}
 
@@ -47,7 +70,9 @@ func (dt *DirectoryTree) AddDir(path string) error {
 		return fmt.Errorf("falha ao adicionar diretório '%s' ao fsnotify: %w", cleanPath, err)
 	}
 
+	dt.mu.Lock()
 	dt.dirs[cleanPath] = true
+	dt.mu.Unlock()
 	return nil
 }
 
@@ -55,14 +80,17 @@ func (dt *DirectoryTree) AddDir(path string) error {
 func (dt *DirectoryTree) RemoveDir(path string) error {
 	cleanPath := filepath.Clean(path)
 
-	dt.mu.Lock()
-	defer dt.mu.Unlock()
+	dt.opMu.Lock()
+	defer dt.opMu.Unlock()
 
-	if !dt.dirs[cleanPath] {
+	dt.mu.Lock()
+	watched := dt.dirs[cleanPath]
+	delete(dt.dirs, cleanPath)
+	dt.mu.Unlock()
+	if !watched {
 		return nil
 	}
 
-	delete(dt.dirs, cleanPath)
 	// O inotify do Linux frequentemente remove descritores de diretórios deletados automaticamente;
 	// ignoramos erro caso o watcher já tenha sido descartado pelo kernel.
 	_ = dt.fsWatcher.Remove(cleanPath)
@@ -73,13 +101,20 @@ func (dt *DirectoryTree) RemoveDir(path string) error {
 // interno, deixando a árvore inerte até Resume. Novas adições viram no-op
 // enquanto suspensa.
 func (dt *DirectoryTree) Suspend() {
-	dt.mu.Lock()
-	defer dt.mu.Unlock()
+	dt.opMu.Lock()
+	defer dt.opMu.Unlock()
 
+	dt.mu.Lock()
 	dt.suspended = true
+	dirs := make([]string, 0, len(dt.dirs))
 	for dir := range dt.dirs {
+		dirs = append(dirs, dir)
+	}
+	dt.dirs = make(map[string]bool)
+	dt.mu.Unlock()
+
+	for _, dir := range dirs {
 		_ = dt.fsWatcher.Remove(dir)
-		delete(dt.dirs, dir)
 	}
 }
 
@@ -87,12 +122,15 @@ func (dt *DirectoryTree) Suspend() {
 // chamador refazer a varredura, já que a hierarquia pode ter mudado durante a
 // suspensão.
 func (dt *DirectoryTree) Resume() {
+	dt.opMu.Lock()
+	defer dt.opMu.Unlock()
 	dt.mu.Lock()
 	defer dt.mu.Unlock()
 	dt.suspended = false
 }
 
-// WalkAndAdd percorre recursivamente a partir de root e adiciona todas as subpastas encontradas.
+// WalkAndAdd percorre recursivamente a partir de root e adiciona todas as
+// subpastas encontradas, exceto as que skip manda pular (e tudo abaixo delas).
 func (dt *DirectoryTree) WalkAndAdd(root string) error {
 	cleanRoot := filepath.Clean(root)
 
@@ -105,14 +143,18 @@ func (dt *DirectoryTree) WalkAndAdd(root string) error {
 			return err
 		}
 
-		if d.IsDir() {
-			if addErr := dt.AddDir(path); addErr != nil {
-				// Se a pasta deixou de existir entre a leitura e o watch, ignora
-				if os.IsNotExist(addErr) {
-					return nil
-				}
-				return addErr
+		if !d.IsDir() {
+			return nil
+		}
+		if dt.skipped(path) {
+			return fs.SkipDir
+		}
+		if addErr := dt.AddDir(path); addErr != nil {
+			// Se a pasta deixou de existir entre a leitura e o watch, ignora
+			if os.IsNotExist(addErr) {
+				return nil
 			}
+			return addErr
 		}
 		return nil
 	})

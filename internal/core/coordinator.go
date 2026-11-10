@@ -77,13 +77,22 @@ type Coordinator struct {
 	watcherCancels map[string]context.CancelFunc
 	captureCtx     context.Context
 	cfgPath        string
+	sockPath       string
 	startTime      time.Time
 	cancel         context.CancelFunc
 	cancelExec     context.CancelFunc
 	workerWg       sync.WaitGroup
 	drainWg        sync.WaitGroup
-	mu             sync.RWMutex
-	paused         map[string]bool
+	// mu protege o estado em memória (mapas, cfg, paused). Regra: nada que
+	// toque o sistema de arquivos ou o fsnotify roda com mu segurado — 'status',
+	// workers, o pull periódico e o enfileiramento de lotes dependem dele, e um
+	// I/O pendurado sob mu congelava o daemon inteiro.
+	mu sync.RWMutex
+	// suspendMu serializa as transições de suspensão dos watchers (pause,
+	// resume e o recriar de um watcher pausado), que liberam ou reabrem handles
+	// e por isso não podem rodar sob mu. Nenhum caminho quente o utiliza.
+	suspendMu sync.Mutex
+	paused    map[string]bool
 	// lastEnqueue evita que a consulta periódica ao remoto gere trabalho
 	// redundante logo depois de uma sincronização disparada por edição local.
 	lastEnqueue map[string]time.Time
@@ -189,8 +198,8 @@ func NewCoordinator(cfg *config.Config, appVersion string) (*Coordinator, error)
 		notifier:       notify.New(cfg.Notifications.NotifyOptions()),
 	}
 
-	sockPath := config.ExpandPath(cfg.Daemon.SocketPath)
-	c.ipcServer = ipc.NewServer(sockPath, c)
+	c.sockPath = config.ExpandPath(cfg.Daemon.SocketPath)
+	c.ipcServer = ipc.NewServer(c.sockPath, c)
 
 	return c, nil
 }
@@ -248,6 +257,13 @@ func (c *Coordinator) Start(ctx context.Context) error {
 	case <-coordCtx.Done():
 		cancel()
 		return coordCtx.Err()
+	}
+
+	// Com o socket vinculado, esta instância é a dona dele: registra o PID para
+	// que o supervisor consiga encerrá-la caso ela trave sem morrer.
+	if err := ipc.WritePIDFile(c.sockPath); err != nil {
+		c.log.Warn("arquivo de PID não gravado; o supervisor não poderá reiniciar um daemon travado",
+			slog.Any("error", err))
 	}
 
 	// 2. Inicia os workers que consom jobs da fila persistente
@@ -338,17 +354,18 @@ func (c *Coordinator) startWatcher(parent context.Context, wCfg config.WatcherCo
 		targetPath = config.ExpandPath(wCfg.Path)
 	}
 
-	w, err := newWatcher(wCfg.Name, targetPath)
+	// O filtro vem antes do watcher para que as pastas inteiramente ignoradas
+	// (.git, .obsidian/cache, ...) nem cheguem a ser vigiadas.
+	filter, err := normalizer.NewFilter(targetPath, wCfg.Ignore)
+	if err != nil {
+		return fmt.Errorf("falha ao criar normalizador para '%s': %w", wCfg.Name, err)
+	}
+
+	w, err := newWatcher(wCfg.Name, targetPath, watcher.WithSkipDir(filter.IgnoresDirContents))
 	if err != nil {
 		c.log.Error("falha ao criar watcher",
 			slog.String("watcher", wCfg.Name), slog.String("path", targetPath), slog.Any("error", err))
 		return fmt.Errorf("falha ao criar watcher para '%s' (%s): %w", wCfg.Name, targetPath, err)
-	}
-
-	filter, err := normalizer.NewFilter(targetPath, wCfg.Ignore)
-	if err != nil {
-		_ = w.Close()
-		return fmt.Errorf("falha ao criar normalizador para '%s': %w", wCfg.Name, err)
 	}
 
 	deb, err := debouncer.New(wCfg.Name, wCfg.DebounceDuration, wCfg.MaxWaitDuration)
@@ -357,11 +374,15 @@ func (c *Coordinator) startWatcher(parent context.Context, wCfg config.WatcherCo
 		return fmt.Errorf("falha ao criar debouncer para '%s': %w", wCfg.Name, err)
 	}
 
+	// suspendMu antes de mu: impede que um pause/resume concorrente se
+	// intercale entre a leitura de 'paused' e a suspensão abaixo.
+	c.suspendMu.Lock()
 	c.mu.Lock()
 	// Checado sob a trava para não registrar um watcher depois que o
 	// encerramento já fechou os existentes.
 	if err := parent.Err(); err != nil {
 		c.mu.Unlock()
+		c.suspendMu.Unlock()
 		_ = w.Close()
 		return err
 	}
@@ -370,12 +391,14 @@ func (c *Coordinator) startWatcher(parent context.Context, wCfg config.WatcherCo
 	c.filters[wCfg.Name] = filter
 	c.debouncers[wCfg.Name] = deb
 	c.watcherCancels[wCfg.Name] = cancelWatcher
+	isPaused := c.paused[wCfg.Name]
+	c.mu.Unlock()
 	// Uma recarga de configuração recria o watcher; sem isto ele reabriria os
 	// handles de um watcher pausado, voltando a travar rename/move das pastas.
-	if c.paused[wCfg.Name] {
+	if isPaused {
 		w.Suspend()
 	}
-	c.mu.Unlock()
+	c.suspendMu.Unlock()
 
 	c.bindWatcherPipeline(watcherCtx, wCfg, w, filter, deb)
 
@@ -786,25 +809,12 @@ func (c *Coordinator) watcherConfig(name string) (config.WatcherConfig, bool) {
 	return config.WatcherConfig{}, false
 }
 
-// suspendWatcher devolve ao sistema os handles de monitoramento do watcher, para
-// que pastas vigiadas possam ser movidas ou renomeadas com o daemon no ar.
-// Requer c.mu travado.
-func (c *Coordinator) suspendWatcher(name string) {
-	if w, ok := c.watchers[name]; ok {
-		w.Suspend()
-	}
-}
-
 // resumeWatcher reativa o monitoramento e, quando havia suspensão a desfazer,
 // enfileira uma ressincronização: o que mudou enquanto os handles estavam
 // liberados não gerou evento e ficaria parado até a próxima alteração.
-// Requer c.mu travado.
-func (c *Coordinator) resumeWatcher(name string) {
-	w, ok := c.watchers[name]
-	if !ok {
-		return
-	}
-
+// Requer c.suspendMu travado e c.mu LIVRE: a varredura que reabre os handles
+// toca o disco e não pode congelar quem depende de c.mu.
+func (c *Coordinator) resumeWatcher(name string, w *watcher.Watcher) {
 	resumed, err := w.Resume()
 	if err != nil {
 		c.log.Warn("falha ao reabilitar monitoramento do watcher",
@@ -814,6 +824,8 @@ func (c *Coordinator) resumeWatcher(name string) {
 		return
 	}
 
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	wCfg, ok := c.watcherConfig(name)
 	if !ok || !wCfg.IsEnabled() {
 		return
@@ -822,6 +834,19 @@ func (c *Coordinator) resumeWatcher(name string) {
 		c.log.Info("ressincronização enfileirada após retomada",
 			slog.String("watcher", name), slog.Int("jobs", len(jobs)))
 	}
+}
+
+// actionTargets resolve os watchers alvo de pause/resume: o nomeado ou todos
+// os configurados. Requer c.mu travado.
+func (c *Coordinator) actionTargets(watcherName string) []string {
+	if watcherName != "" {
+		return []string{watcherName}
+	}
+	names := make([]string, 0, len(c.cfg.Watchers))
+	for _, w := range c.cfg.Watchers {
+		names = append(names, w.Name)
+	}
+	return names
 }
 
 // isConflictHalted informa se o watcher está interrompido por conflito de merge
@@ -870,18 +895,28 @@ func (c *Coordinator) Shutdown(ctx context.Context) error {
 		c.cancel()
 	}
 
-	// 1. Para todos os watchers
+	// 1. Para todos os watchers. Os mapas são copiados sob a trava e os
+	// fechamentos — que esperam o fsnotify — acontecem fora dela.
 	c.mu.Lock()
+	watchers := make(map[string]*watcher.Watcher, len(c.watchers))
 	for name, w := range c.watchers {
+		watchers[name] = w
+	}
+	debouncers := make([]*debouncer.Debouncer, 0, len(c.debouncers))
+	for _, deb := range c.debouncers {
+		debouncers = append(debouncers, deb)
+	}
+	c.mu.Unlock()
+
+	for name, w := range watchers {
 		if err := w.Close(); err != nil {
 			c.log.Warn("falha ao encerrar watcher", slog.String("watcher", name), slog.Any("error", err))
 		}
 	}
 	// 2. Para todos os debouncers
-	for _, deb := range c.debouncers {
+	for _, deb := range debouncers {
 		deb.Stop()
 	}
-	c.mu.Unlock()
 
 	// 3. Aguarda a persistência do lote final descarregado pelos debouncers
 	if !waitGroup(ctx, &c.drainWg) {
@@ -925,6 +960,7 @@ func (c *Coordinator) Shutdown(ctx context.Context) error {
 		if err := c.ipcServer.Close(); err != nil {
 			c.log.Warn("falha ao encerrar servidor IPC", slog.Any("error", err))
 		}
+		ipc.RemovePIDFile(c.sockPath)
 	}
 
 	// 8. Encerra o SQLite store
@@ -1346,54 +1382,88 @@ func (c *Coordinator) enqueueFullSync(wCfg config.WatcherConfig) []string {
 }
 
 // Pause responde à solicitação do comando 'watchflow pause'.
+//
+// A marcação de pausa é feita sob c.mu e vale imediatamente (workers seguram os
+// jobs a partir daí). A liberação dos handles acontece depois, FORA de c.mu:
+// ela faz um Remove no fsnotify por diretório vigiado e, se rodasse sob a
+// trava, qualquer demora congelaria 'status', workers e o pull periódico.
 func (c *Coordinator) Pause(ctx context.Context, watcherName string) (*ipc.ActionResponse, error) {
+	c.suspendMu.Lock()
+	defer c.suspendMu.Unlock()
+
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	targets := c.actionTargets(watcherName)
+	live := make(map[string]*watcher.Watcher, len(targets))
+	for _, name := range targets {
+		c.paused[name] = true
+		if w, ok := c.watchers[name]; ok {
+			live[name] = w
+		}
+	}
+	c.mu.Unlock()
+
+	for _, name := range targets {
+		if err := c.store.UpdateWatcherStatus(name, queue.WatcherPaused, ""); err != nil {
+			c.log.Warn("falha ao persistir status PAUSED", slog.String("watcher", name), slog.Any("error", err))
+		}
+	}
+
+	start := time.Now()
+	for _, w := range live {
+		w.Suspend()
+	}
 
 	if watcherName != "" {
-		c.paused[watcherName] = true
-		if err := c.store.UpdateWatcherStatus(watcherName, queue.WatcherPaused, ""); err != nil {
-			c.log.Warn("falha ao persistir status PAUSED", slog.String("watcher", watcherName), slog.Any("error", err))
-		}
-		c.suspendWatcher(watcherName)
-		c.log.Info("watcher pausado", slog.String("watcher", watcherName))
+		c.log.Info("watcher pausado", slog.String("watcher", watcherName), slog.Duration("duracao", time.Since(start)))
 		return &ipc.ActionResponse{
 			Success: true,
 			Message: fmt.Sprintf("watcher '%s' pausado com sucesso", watcherName),
 		}, nil
 	}
 
-	for _, w := range c.cfg.Watchers {
-		c.paused[w.Name] = true
-		if err := c.store.UpdateWatcherStatus(w.Name, queue.WatcherPaused, ""); err != nil {
-			c.log.Warn("falha ao persistir status PAUSED", slog.String("watcher", w.Name), slog.Any("error", err))
-		}
-		c.suspendWatcher(w.Name)
-	}
-	c.log.Info("todos os watchers pausados", slog.Int("quantidade", len(c.cfg.Watchers)))
-
+	c.log.Info("todos os watchers pausados", slog.Int("quantidade", len(targets)), slog.Duration("duracao", time.Since(start)))
 	return &ipc.ActionResponse{
 		Success: true,
 		Message: "todos os watchers foram pausados",
 	}, nil
 }
 
-// Resume responde à solicitação do comando 'watchflow resume'.
+// Resume responde à solicitação do comando 'watchflow resume'. Mesma divisão do
+// Pause: estado sob c.mu, reabertura dos handles (varredura do disco) fora dele.
 func (c *Coordinator) Resume(ctx context.Context, watcherName string) (*ipc.ActionResponse, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.suspendMu.Lock()
+	defer c.suspendMu.Unlock()
 
-	if watcherName != "" {
-		delete(c.paused, watcherName)
+	c.mu.Lock()
+	targets := c.actionTargets(watcherName)
+	live := make(map[string]*watcher.Watcher, len(targets))
+	for _, name := range targets {
+		delete(c.paused, name)
+		if w, ok := c.watchers[name]; ok {
+			live[name] = w
+		}
+	}
+	notifier := c.notifier
+	c.mu.Unlock()
+
+	for _, name := range targets {
 		// Também limpa CONFLICT_HALTED: 'resume' é a confirmação do usuário de
 		// que o conflito foi resolvido manualmente.
-		if err := c.store.UpdateWatcherStatus(watcherName, queue.WatcherHealthy, ""); err != nil {
-			c.log.Warn("falha ao persistir status HEALTHY", slog.String("watcher", watcherName), slog.Any("error", err))
+		if err := c.store.UpdateWatcherStatus(name, queue.WatcherHealthy, ""); err != nil {
+			c.log.Warn("falha ao persistir status HEALTHY", slog.String("watcher", name), slog.Any("error", err))
 		}
-		if r, ok := c.notifier.(notify.Resetter); ok {
-			r.Reset(watcherName)
+		if r, ok := notifier.(notify.Resetter); ok {
+			r.Reset(name)
 		}
-		c.resumeWatcher(watcherName)
+	}
+
+	for _, name := range targets {
+		if w, ok := live[name]; ok {
+			c.resumeWatcher(name, w)
+		}
+	}
+
+	if watcherName != "" {
 		c.log.Info("watcher retomado", slog.String("watcher", watcherName))
 		return &ipc.ActionResponse{
 			Success: true,
@@ -1401,22 +1471,7 @@ func (c *Coordinator) Resume(ctx context.Context, watcherName string) (*ipc.Acti
 		}, nil
 	}
 
-	for _, w := range c.cfg.Watchers {
-		delete(c.paused, w.Name)
-		if err := c.store.UpdateWatcherStatus(w.Name, queue.WatcherHealthy, ""); err != nil {
-			c.log.Warn("falha ao persistir status HEALTHY", slog.String("watcher", w.Name), slog.Any("error", err))
-		}
-	}
-	if r, ok := c.notifier.(notify.Resetter); ok {
-		for _, w := range c.cfg.Watchers {
-			r.Reset(w.Name)
-		}
-	}
-	for _, w := range c.cfg.Watchers {
-		c.resumeWatcher(w.Name)
-	}
-	c.log.Info("todos os watchers retomados", slog.Int("quantidade", len(c.cfg.Watchers)))
-
+	c.log.Info("todos os watchers retomados", slog.Int("quantidade", len(targets)))
 	return &ipc.ActionResponse{
 		Success: true,
 		Message: "todos os watchers foram retomados",

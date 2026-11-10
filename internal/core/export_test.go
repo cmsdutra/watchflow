@@ -20,7 +20,9 @@ func SetWorkerExitGrace(d time.Duration) (restore func()) {
 
 func SetWatcherFactory(f func(name, root string) (*watcher.Watcher, error)) (restore func()) {
 	old := newWatcher
-	newWatcher = f
+	newWatcher = func(name, root string, _ ...watcher.Option) (*watcher.Watcher, error) {
+		return f(name, root)
+	}
 	return func() { newWatcher = old }
 }
 

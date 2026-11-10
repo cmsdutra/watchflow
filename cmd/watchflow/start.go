@@ -61,9 +61,22 @@ func runStart(cmd *cobra.Command, args []string) error {
 		// daemon caso ele tenha caído). Sem esta checagem, cada passagem com o
 		// daemon de pé criaria um processo que morre na trava de socket e deixa
 		// um ERROR no log — transformando a supervisão em ruído periódico.
-		if ipc.NewClient(resolveSocketPath()).IsDaemonRunning() {
+		//
+		// "Em execução" exige responder, não só existir: um daemon travado
+		// segura o socket e, sem o teste de vivacidade, o sync ficava parado até
+		// alguém matar o processo à mão.
+		sockPath := resolveSocketPath()
+		state, probeErr := probeDaemon(ipc.NewClient(sockPath))
+		switch state {
+		case daemonHealthy:
 			fmt.Println("WatchFlow já está em execução; nada a fazer.")
 			return nil
+		case daemonHung:
+			fmt.Fprintf(os.Stderr, "⚠ WatchFlow em execução, mas sem responder (%v); reiniciando.\n", probeErr)
+			if err := restartHungDaemon(sockPath); err != nil {
+				return err
+			}
+		case daemonAbsent:
 		}
 
 		pid, err := spawnDetached(detachChildArgs())

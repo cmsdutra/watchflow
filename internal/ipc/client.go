@@ -3,11 +3,17 @@ package ipc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"sync/atomic"
 	"time"
 )
+
+// ErrNoResponse indica que o daemon aceitou a conexão mas não respondeu dentro
+// do prazo — sintoma de um daemon vivo porém travado, distinto de um daemon
+// ausente (falha no dial).
+var ErrNoResponse = errors.New("daemon não respondeu")
 
 // Client provê acesso ergonômico aos serviços IPC do daemon do WatchFlow.
 type Client struct {
@@ -60,6 +66,22 @@ func (c *Client) Call(ctx context.Context, method string, params interface{}, re
 	}
 	defer func() { _ = conn.Close() }()
 
+	// O timeout do dialer só cobre a conexão. Sem um prazo na conversa, um
+	// daemon que aceita a conexão mas não responde (handler travado) pendura o
+	// cliente para sempre — foi o que fez 'pause' e 'status' congelarem as
+	// sessões em vez de falharem. Vale o mais curto entre c.timeout e o ctx.
+	deadline := time.Now().Add(c.timeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	budget := time.Until(deadline).Round(100 * time.Millisecond)
+	if err := conn.SetDeadline(deadline); err != nil {
+		return fmt.Errorf("falha ao definir prazo da chamada IPC: %w", err)
+	}
+	// Cancelamento do ctx também interrompe a espera.
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	defer stop()
+
 	var paramsRaw json.RawMessage
 	if params != nil {
 		b, err := json.Marshal(params)
@@ -85,6 +107,12 @@ func (c *Client) Call(ctx context.Context, method string, params interface{}, re
 	dec := json.NewDecoder(conn)
 	var resp Response
 	if err := dec.Decode(&resp); err != nil {
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return fmt.Errorf("%w: método '%s' sem resposta em %s; o daemon aceitou a conexão mas não respondeu "+
+				"(pode estar travado — verifique com 'watchflow doctor')",
+				ErrNoResponse, method, budget)
+		}
 		return fmt.Errorf("falha ao ler resposta do daemon: %w", err)
 	}
 

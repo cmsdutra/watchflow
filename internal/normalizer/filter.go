@@ -134,6 +134,36 @@ func (f *Filter) ShouldIgnore(absPath string) bool {
 	return false
 }
 
+// dirContentsProbe é um nome de arquivo fictício usado para perguntar ao
+// filtro se TUDO dentro de uma pasta é ignorado.
+const dirContentsProbe = "__watchflow_dir_probe__"
+
+// IgnoresDirContents informa se todo o conteúdo do diretório seria descartado
+// pelos padrões de ignore — caso em que vigiá-lo não serve para nada.
+//
+// A pergunta é feita sobre um filho hipotético, e não sobre a pasta em si: um
+// padrão como '**/node_modules' casa com a pasta, mas não com o que está dentro
+// dela, então descartar a pasta mudaria o comportamento. Já '**/.git/**' casa
+// com qualquer filho, e a pasta pode ser pulada com segurança. Só os globs
+// entram na conta; a supressão de eco é por arquivo e não se aplica aqui.
+func (f *Filter) IgnoresDirContents(dir string) bool {
+	child := filepath.Join(filepath.Clean(dir), dirContentsProbe)
+
+	rel, err := filepath.Rel(f.baseDir, child)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return false
+	}
+	relSlash := filepath.ToSlash(rel)
+	slashPath := filepath.ToSlash(child)
+
+	for _, g := range f.compiledGlobs {
+		if g.Match(relSlash) || g.Match(slashPath) {
+			return true
+		}
+	}
+	return false
+}
+
 // Normalize converte um FileEvent bruto em NormalizedEvent, descartando itens ignorados.
 // Retorna (nil, false) caso o evento deva ser suprimido.
 func (f *Filter) Normalize(event watcher.FileEvent) (*NormalizedEvent, bool) {

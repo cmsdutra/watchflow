@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/watchflow/watchflow/internal/ipc"
@@ -24,14 +23,14 @@ func init() {
 func runResume(cmd *cobra.Command, args []string) error {
 	sockPath := resolveSocketPath()
 	client := ipc.NewClient(sockPath)
-	client.SetTimeout(5 * time.Second)
+	client.SetTimeout(handleActionTimeout)
 
 	watcherName := ""
 	if len(args) > 0 {
 		watcherName = args[0]
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), handleActionTimeout)
 	defer cancel()
 
 	resp, err := client.Resume(ctx, watcherName)

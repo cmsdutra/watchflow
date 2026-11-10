@@ -47,6 +47,8 @@ type Watcher struct {
 	rootPath  string
 	fsWatcher *fsnotify.Watcher
 	tree      *DirectoryTree
+	// raw recebe, sem nunca bloquear, tudo o que o fsnotify entrega. Ver pump.
+	raw       *rawQueue
 	events    chan FileEvent
 	errors    chan error
 	done      chan struct{}
@@ -57,6 +59,19 @@ type Watcher struct {
 	suspended bool
 }
 
+// Option ajusta a construção de um Watcher.
+type Option func(*Watcher)
+
+// WithSkipDir informa quais diretórios não devem ser vigiados — tipicamente os
+// que o filtro de ignore descartaria por inteiro, como '.git'. A raiz nunca é
+// pulada. Vigiar uma pasta cujos eventos serão todos jogados fora só multiplica
+// handles (Windows) e o volume de eventos que o laço precisa atravessar.
+func WithSkipDir(skip func(absPath string) bool) Option {
+	return func(w *Watcher) {
+		w.tree.skip = skip
+	}
+}
+
 // releaseHandlesOnSuspend indica se a plataforma precisa devolver os handles de
 // monitoramento ao pausar. Só o Windows precisa: o ReadDirectoryChangesW mantém
 // um handle aberto por diretório vigiado, e ele faz rename/move da pasta falhar
@@ -65,7 +80,7 @@ type Watcher struct {
 var releaseHandlesOnSuspend = runtime.GOOS == "windows"
 
 // New instancia um novo Watcher recursivo para o diretório raiz indicado.
-func New(name, rootPath string) (*Watcher, error) {
+func New(name, rootPath string, opts ...Option) (*Watcher, error) {
 	if name == "" {
 		return nil, fmt.Errorf("nome do watcher não pode ser vazio")
 	}
@@ -89,21 +104,30 @@ func New(name, rootPath string) (*Watcher, error) {
 		return nil, fmt.Errorf("falha ao inicializar fsnotify: %w", err)
 	}
 
-	tree := NewDirectoryTree(fsWatcher)
-	if err := tree.WalkAndAdd(canonicalRoot); err != nil {
-		_ = fsWatcher.Close()
-		return nil, fmt.Errorf("falha ao registrar árvore inicial em '%s': %w", canonicalRoot, err)
-	}
-
 	w := &Watcher{
 		name:      name,
 		rootPath:  canonicalRoot,
 		fsWatcher: fsWatcher,
-		tree:      tree,
+		tree:      NewDirectoryTree(fsWatcher),
+		raw:       newRawQueue(),
 		events:    make(chan FileEvent, 1024),
 		errors:    make(chan error, 64),
 		done:      make(chan struct{}),
 		log:       logger.For("watcher").With(slog.String("watcher", name)),
+	}
+	w.tree.root = canonicalRoot
+	for _, opt := range opts {
+		opt(w)
+	}
+
+	// O pump precisa estar drenando ANTES do primeiro Add: no Windows, o
+	// fsnotify atende Add/Remove na mesma goroutine que entrega os eventos, e
+	// um registro feito com o canal de eventos parado trava para sempre.
+	go w.pump()
+
+	if err := w.tree.WalkAndAdd(canonicalRoot); err != nil {
+		_ = w.Close()
+		return nil, fmt.Errorf("falha ao registrar árvore inicial em '%s': %w", canonicalRoot, err)
 	}
 
 	return w, nil
@@ -114,86 +138,126 @@ func (w *Watcher) Start(ctx context.Context) {
 	go w.eventLoop(ctx)
 }
 
-// eventLoop consome eventos brutos do fsnotify, gerencia novas subpastas e despacha FileEvent.
+// pump é o ÚNICO leitor dos canais do fsnotify, e nunca bloqueia: apenas
+// transfere para a fila interna, sem pegar nenhuma trava compartilhada.
+//
+// Isso existe por causa do backend Windows do fsnotify (ReadDirectoryChangesW):
+// uma única goroutine dele entrega os eventos E atende Add/Remove. Quando o
+// leitor dos eventos é também quem chama Add/Remove — ou espera uma trava de
+// quem chama — as duas pontas passam a esperar uma pela outra para sempre. Foi
+// o que travou 'pause' e 'status' em produção: Suspend removia os watches
+// segurando a trava da árvore, o eventLoop esperava essa trava para tratar um
+// REMOVE, e o fsnotify esperava o eventLoop ler o evento seguinte.
+func (w *Watcher) pump() {
+	events, errs := w.fsWatcher.Events, w.fsWatcher.Errors
+	for events != nil || errs != nil {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
+			if n := w.raw.push(ev); n == rawQueueWarnAt {
+				w.log.Warn("fila interna de eventos do sistema de arquivos acumulando; o processamento está atrás da captura",
+					slog.Int("pendentes", n))
+			}
+
+		case err, ok := <-errs:
+			if !ok {
+				errs = nil
+				continue
+			}
+			select {
+			case w.errors <- err:
+			default:
+				// Canal de erros cheio; descarta para não bloquear o pump, mas
+				// registra para não sumir sem rastro.
+				w.log.Error("erro do fsnotify descartado (canal de erros saturado)", slog.Any("error", err))
+			}
+		}
+	}
+	w.raw.close()
+}
+
+// eventLoop consome a fila interna, gerencia novas subpastas e despacha FileEvent.
+// Pode chamar Add/Remove do fsnotify livremente: quem drena o fsnotify é o pump.
 func (w *Watcher) eventLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			_ = w.Close()
 			return
-
 		case <-w.done:
 			return
+		case <-w.raw.ready():
+		}
 
-		case err, ok := <-w.fsWatcher.Errors:
-			if !ok {
-				return
-			}
-			select {
-			case w.errors <- err:
-			default:
-				// Canal de erros cheio; descarta para não bloquear o loop do
-				// watcher, mas registra para não sumir sem rastro.
-				w.log.Error("erro do fsnotify descartado (canal de erros saturado)", slog.Any("error", err))
-			}
-
-		case ev, ok := <-w.fsWatcher.Events:
-			if !ok {
-				return
-			}
-
-			cleanPath := filepath.Clean(ev.Name)
-			op := toEventOp(ev.Op)
-
-			// Identifica se o item é um diretório
-			isDir := false
-			stat, err := os.Stat(cleanPath)
-			if err == nil {
-				isDir = stat.IsDir()
-			}
-
-			// Se uma nova pasta foi criada, registra recursivamente para monitoramento dinâmico
-			if ev.Op&fsnotify.Create != 0 && isDir {
-				if err := w.tree.WalkAndAdd(cleanPath); err != nil {
-					// Ponto cego: alterações dentro deste diretório deixam de
-					// gerar eventos e não serão sincronizadas.
-					w.log.Error("falha ao registrar novo diretório para monitoramento",
-						slog.String("path", cleanPath), slog.Any("error", err))
-				} else {
-					w.log.Debug("novo diretório sob monitoramento", slog.String("path", cleanPath))
-					// Entre o mkdir e o registro do watch existe uma janela em
-					// que o kernel não reporta nada. Arquivos gravados nela
-					// (git clone, unzip, cp -r) ficariam invisíveis até serem
-					// tocados de novo, então são varridos e reemitidos.
-					w.emitExistingEntries(ctx, cleanPath)
-				}
-			}
-
-			// Se uma pasta foi removida, retira do mapa interno
-			if ev.Op&fsnotify.Remove != 0 && w.tree.Has(cleanPath) {
-				if err := w.tree.RemoveDir(cleanPath); err != nil {
-					w.log.Warn("falha ao remover diretório do monitoramento",
-						slog.String("path", cleanPath), slog.Any("error", err))
-				}
-			}
-
-			event := FileEvent{
-				WatcherName: w.name,
-				Path:        cleanPath,
-				Op:          op,
-				Timestamp:   time.Now(),
-				IsDir:       isDir,
-			}
-
-			select {
-			case w.events <- event:
-			case <-ctx.Done():
-				_ = w.Close()
-				return
-			case <-w.done:
+		batch, open := w.raw.drain()
+		for _, ev := range batch {
+			if !w.handleRaw(ctx, ev) {
 				return
 			}
 		}
+		// Fila fechada (fsnotify encerrado): o lote acima era o último.
+		if !open {
+			return
+		}
+	}
+}
+
+// handleRaw trata um evento bruto. Devolve false quando o watcher deve encerrar.
+func (w *Watcher) handleRaw(ctx context.Context, ev fsnotify.Event) bool {
+	cleanPath := filepath.Clean(ev.Name)
+	op := toEventOp(ev.Op)
+
+	// Identifica se o item é um diretório
+	isDir := false
+	stat, err := os.Stat(cleanPath)
+	if err == nil {
+		isDir = stat.IsDir()
+	}
+
+	// Se uma nova pasta foi criada, registra recursivamente para monitoramento dinâmico
+	if ev.Op&fsnotify.Create != 0 && isDir && !w.tree.skipped(cleanPath) {
+		if err := w.tree.WalkAndAdd(cleanPath); err != nil {
+			// Ponto cego: alterações dentro deste diretório deixam de
+			// gerar eventos e não serão sincronizadas.
+			w.log.Error("falha ao registrar novo diretório para monitoramento",
+				slog.String("path", cleanPath), slog.Any("error", err))
+		} else {
+			w.log.Debug("novo diretório sob monitoramento", slog.String("path", cleanPath))
+			// Entre o mkdir e o registro do watch existe uma janela em
+			// que o kernel não reporta nada. Arquivos gravados nela
+			// (git clone, unzip, cp -r) ficariam invisíveis até serem
+			// tocados de novo, então são varridos e reemitidos.
+			w.emitExistingEntries(ctx, cleanPath)
+		}
+	}
+
+	// Se uma pasta foi removida, retira do mapa interno
+	if ev.Op&fsnotify.Remove != 0 && w.tree.Has(cleanPath) {
+		if err := w.tree.RemoveDir(cleanPath); err != nil {
+			w.log.Warn("falha ao remover diretório do monitoramento",
+				slog.String("path", cleanPath), slog.Any("error", err))
+		}
+	}
+
+	event := FileEvent{
+		WatcherName: w.name,
+		Path:        cleanPath,
+		Op:          op,
+		Timestamp:   time.Now(),
+		IsDir:       isDir,
+	}
+
+	select {
+	case w.events <- event:
+		return true
+	case <-ctx.Done():
+		_ = w.Close()
+		return false
+	case <-w.done:
+		return false
 	}
 }
 
@@ -209,6 +273,9 @@ func (w *Watcher) emitExistingEntries(ctx context.Context, dir string) {
 		}
 		if path == dir {
 			return nil
+		}
+		if d.IsDir() && w.tree.skipped(path) {
+			return fs.SkipDir
 		}
 
 		event := FileEvent{

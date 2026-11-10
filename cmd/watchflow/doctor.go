@@ -764,13 +764,35 @@ func checkIPCSocket(sockPath string) CheckResult {
 	cleanPath := config.ExpandPath(sockPath)
 	client := ipc.NewClient(cleanPath)
 
-	if client.IsDaemonRunning() {
+	// Aceitar a conexão não basta: um daemon travado continua com o socket
+	// aberto. Só uma resposta a 'status' prova que ele está funcionando.
+	switch state, err := probeDaemon(client); state {
+	case daemonHealthy:
+		if err != nil {
+			return CheckResult{
+				Category: "Daemon & IPC",
+				Name:     "Socket Connection",
+				Status:   StatusWarn,
+				Message:  fmt.Sprintf("daemon aceita conexões em '%s', mas 'status' falhou: %v", cleanPath, err),
+			}
+		}
 		return CheckResult{
 			Category: "Daemon & IPC",
 			Name:     "Socket Connection",
 			Status:   StatusOK,
 			Message:  fmt.Sprintf("daemon ativo e respondendo no socket '%s'", cleanPath),
 		}
+	case daemonHung:
+		return CheckResult{
+			Category: "Daemon & IPC",
+			Name:     "Daemon Liveness",
+			Status:   StatusFail,
+			Message: fmt.Sprintf("daemon aceita conexões em '%s', mas não respondeu a 'status' em %s: está travado e a sincronização parou",
+				cleanPath, livenessTimeout),
+			Remediation: "Windows: execute 'watchflow start --detach' (detecta o daemon travado, encerra-o e inicia outro). " +
+				"Linux: systemctl --user restart watchflow.",
+		}
+	case daemonAbsent:
 	}
 
 	sockDir := filepath.Dir(cleanPath)

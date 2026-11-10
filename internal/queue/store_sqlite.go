@@ -246,9 +246,16 @@ func (s *Store) UpdateWatcherStatus(id string, status WatcherStatus, lastErr str
 func (s *Store) UpdateWatcherSyncTime(id string, success bool, lastErr string) error {
 	var query string
 	if success {
+		// Um sucesso limpa DEGRADED, mas não pode apagar uma decisão do usuário
+		// (PAUSED) nem uma parada que exige intervenção (CONFLICT_HALTED). Um
+		// job que já estava rodando quando o 'pause' chegou terminava e gravava
+		// HEALTHY por cima de PAUSED, escondendo a pausa em 'status'.
 		query = `
 		UPDATE watchers
-		SET last_success_sync_at = CURRENT_TIMESTAMP, status = 'HEALTHY', last_error_message = '', updated_at = CURRENT_TIMESTAMP
+		SET last_success_sync_at = CURRENT_TIMESTAMP,
+			status = CASE WHEN status IN ('PAUSED', 'CONFLICT_HALTED') THEN status ELSE 'HEALTHY' END,
+			last_error_message = '',
+			updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?;
 		`
 		_, err := s.db.Exec(query, id)
