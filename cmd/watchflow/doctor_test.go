@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/watchflow/watchflow/internal/config"
+	"github.com/watchflow/watchflow/internal/ipc"
 	"github.com/watchflow/watchflow/tests/testutil"
 	_ "modernc.org/sqlite"
 )
@@ -350,5 +351,35 @@ func TestDoctor_CheckMergeDriversSemAtributos(t *testing.T) {
 
 	if results := checkMergeDrivers(cfg); len(results) != 0 {
 		t.Errorf("esperava nenhum resultado sem .gitattributes, obteve %+v", results)
+	}
+}
+
+// Issue #6: o doctor precisa apontar um watcher cujo sync falha em sequência,
+// mesmo que o status persistido ainda diga outra coisa.
+func TestDoctor_EvaluateSyncHealth(t *testing.T) {
+	res := evaluateSyncHealth([]ipc.WatcherStatusDTO{
+		{Name: "ok", Status: "HEALTHY"},
+		{Name: "chaos", Status: "DEGRADED", ConsecutiveFailures: 157, NoSuccessFor: "1d 22h",
+			LastError: "git merge --ff-only origin/master: error: invalid path"},
+		{Name: "novo", Status: "DEGRADED", ConsecutiveFailures: 2},
+	})
+
+	if len(res) != 2 {
+		t.Fatalf("esperava 2 avisos (só watchers com falha), obteve %d: %+v", len(res), res)
+	}
+	chaos := res[0]
+	if chaos.Name != "chaos" || chaos.Status != StatusWarn {
+		t.Errorf("esperava WARN para 'chaos', obteve %+v", chaos)
+	}
+	for _, part := range []string{"157 sync(s)", "há 1d 22h", "invalid path", "não estão sendo trocadas"} {
+		if !strings.Contains(chaos.Message, part) {
+			t.Errorf("faltou %q na mensagem: %s", part, chaos.Message)
+		}
+	}
+	if !strings.Contains(chaos.Remediation, "watchflow logs --watcher chaos") {
+		t.Errorf("remediação deveria apontar o log do watcher: %s", chaos.Remediation)
+	}
+	if !strings.Contains(res[1].Message, "nenhum sync bem-sucedido") {
+		t.Errorf("watcher que nunca sincronizou deveria dizer isso: %s", res[1].Message)
 	}
 }

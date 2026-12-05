@@ -171,6 +171,40 @@ func TestCLI_Status(t *testing.T) {
 	}
 }
 
+// Issue #6: o status precisa distinguir um tropeço de um sync parado há dias.
+func TestFailureSummary(t *testing.T) {
+	cases := []struct {
+		name string
+		dto  ipc.WatcherStatusDTO
+		want []string // trechos esperados; nil = sem linha
+	}{
+		{"saudável", ipc.WatcherStatusDTO{Name: "chaos"}, nil},
+		{"uma falha", ipc.WatcherStatusDTO{Name: "chaos", ConsecutiveFailures: 1, NoSuccessFor: "2min"},
+			[]string{"chaos: 1 sync falhou", "último sucesso há 2min", "watchflow logs --watcher chaos"}},
+		{"falha persistente", ipc.WatcherStatusDTO{Name: "chaos", ConsecutiveFailures: 157, NoSuccessFor: "1d 22h"},
+			[]string{"157 syncs falharam em sequência", "último sucesso há 1d 22h"}},
+		{"nunca sincronizou", ipc.WatcherStatusDTO{Name: "novo", ConsecutiveFailures: 3},
+			[]string{"3 syncs falharam", "nenhum sync bem-sucedido registrado"}},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := failureSummary(c.dto)
+			if c.want == nil {
+				if got != "" {
+					t.Errorf("esperava nenhuma linha, obteve %q", got)
+				}
+				return
+			}
+			for _, part := range c.want {
+				if !strings.Contains(got, part) {
+					t.Errorf("faltou %q em %q", part, got)
+				}
+			}
+		})
+	}
+}
+
 func TestCLI_StatusJSON(t *testing.T) {
 	sockPath := setupMockIPCServer(t)
 

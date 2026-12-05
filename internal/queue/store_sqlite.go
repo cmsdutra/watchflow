@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS watchers (
     last_success_sync_at DATETIME,
     last_failed_sync_at DATETIME,
     last_error_message TEXT,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -122,7 +123,39 @@ func NewSQLiteStore(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("falha ao inicializar schema do banco: %w", err)
 	}
 
+	if err := migrate(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
 	return &Store{db: db}, nil
+}
+
+// migrate leva um banco criado por uma versão anterior ao schema atual.
+//
+// CREATE TABLE IF NOT EXISTS não altera uma tabela que já existe: uma coluna
+// nova só chega a um state.db antigo por ALTER TABLE. Cada passo verifica antes
+// de agir, então rodar de novo a cada start é inofensivo.
+func migrate(db *sql.DB) error {
+	has, err := hasColumn(db, "watchers", "consecutive_failures")
+	if err != nil {
+		return err
+	}
+	if !has {
+		if _, err := db.Exec(`ALTER TABLE watchers ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0;`); err != nil {
+			return fmt.Errorf("falha ao migrar schema (watchers.consecutive_failures): %w", err)
+		}
+	}
+	return nil
+}
+
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?;`, table, column).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("falha ao inspecionar colunas de '%s': %w", table, err)
+	}
+	return n > 0, nil
 }
 
 // Close encerra a conexão com o banco SQLite.
@@ -188,7 +221,7 @@ func (s *Store) RemoveWatcher(id string) error {
 // GetWatcher busca um watcher pelo ID.
 func (s *Store) GetWatcher(id string) (*WatcherRecord, error) {
 	query := `
-	SELECT id, name, path, status, last_event_at, last_success_sync_at, last_failed_sync_at, COALESCE(last_error_message, ''), created_at, updated_at
+	SELECT id, name, path, status, last_event_at, last_success_sync_at, last_failed_sync_at, COALESCE(last_error_message, ''), consecutive_failures, created_at, updated_at
 	FROM watchers WHERE id = ?;
 	`
 	row := s.db.QueryRow(query, id)
@@ -198,7 +231,7 @@ func (s *Store) GetWatcher(id string) (*WatcherRecord, error) {
 // GetWatcherByName busca um watcher pelo nome configurado.
 func (s *Store) GetWatcherByName(name string) (*WatcherRecord, error) {
 	query := `
-	SELECT id, name, path, status, last_event_at, last_success_sync_at, last_failed_sync_at, COALESCE(last_error_message, ''), created_at, updated_at
+	SELECT id, name, path, status, last_event_at, last_success_sync_at, last_failed_sync_at, COALESCE(last_error_message, ''), consecutive_failures, created_at, updated_at
 	FROM watchers WHERE name = ?;
 	`
 	row := s.db.QueryRow(query, name)
@@ -208,7 +241,7 @@ func (s *Store) GetWatcherByName(name string) (*WatcherRecord, error) {
 // ListWatchers retorna todos os watchers cadastrados.
 func (s *Store) ListWatchers() ([]*WatcherRecord, error) {
 	query := `
-	SELECT id, name, path, status, last_event_at, last_success_sync_at, last_failed_sync_at, COALESCE(last_error_message, ''), created_at, updated_at
+	SELECT id, name, path, status, last_event_at, last_success_sync_at, last_failed_sync_at, COALESCE(last_error_message, ''), consecutive_failures, created_at, updated_at
 	FROM watchers ORDER BY name ASC;
 	`
 	rows, err := s.db.Query(query)
@@ -242,32 +275,42 @@ func (s *Store) UpdateWatcherStatus(id string, status WatcherStatus, lastErr str
 	return nil
 }
 
-// UpdateWatcherSyncTime atualiza o timestamp de sucesso ou falha da última sincronização.
+// UpdateWatcherSyncTime registra o resultado de uma sincronização.
+//
+// Sucesso grava o horário, zera a sequência de falhas e restaura HEALTHY.
+// Falha grava horário e motivo, soma um à sequência e leva HEALTHY a DEGRADED.
+//
+// Antes a falha só gravava o horário. Um pipeline que falhava sempre (em
+// 2026-11-21, um caminho inválido no Windows travava todo merge) deixou o
+// watcher HEALTHY por dois dias, e só last_error_message denunciava o problema.
+//
+// Nos dois sentidos PAUSED e CONFLICT_HALTED ficam como estão: o primeiro é
+// decisão do usuário e o segundo exige intervenção. Um job que já estava
+// rodando quando o 'pause' chegou terminava e gravava por cima da pausa,
+// escondendo-a em 'status'.
 func (s *Store) UpdateWatcherSyncTime(id string, success bool, lastErr string) error {
-	var query string
 	if success {
-		// Um sucesso limpa DEGRADED, mas não pode apagar uma decisão do usuário
-		// (PAUSED) nem uma parada que exige intervenção (CONFLICT_HALTED). Um
-		// job que já estava rodando quando o 'pause' chegou terminava e gravava
-		// HEALTHY por cima de PAUSED, escondendo a pausa em 'status'.
-		query = `
+		_, err := s.db.Exec(`
 		UPDATE watchers
 		SET last_success_sync_at = CURRENT_TIMESTAMP,
 			status = CASE WHEN status IN ('PAUSED', 'CONFLICT_HALTED') THEN status ELSE 'HEALTHY' END,
 			last_error_message = '',
+			consecutive_failures = 0,
 			updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?;
-		`
-		_, err := s.db.Exec(query, id)
+		`, id)
 		return err
 	}
 
-	query = `
+	_, err := s.db.Exec(`
 	UPDATE watchers
-	SET last_failed_sync_at = CURRENT_TIMESTAMP, last_error_message = ?, updated_at = CURRENT_TIMESTAMP
+	SET last_failed_sync_at = CURRENT_TIMESTAMP,
+		status = CASE WHEN status IN ('PAUSED', 'CONFLICT_HALTED') THEN status ELSE 'DEGRADED' END,
+		last_error_message = ?,
+		consecutive_failures = consecutive_failures + 1,
+		updated_at = CURRENT_TIMESTAMP
 	WHERE id = ?;
-	`
-	_, err := s.db.Exec(query, lastErr, id)
+	`, lastErr, id)
 	return err
 }
 
@@ -720,6 +763,7 @@ func scanWatcher(row *sql.Row) (*WatcherRecord, error) {
 		&w.LastSuccessSyncAt,
 		&w.LastFailedSyncAt,
 		&w.LastErrorMessage,
+		&w.ConsecutiveFailures,
 		&w.CreatedAt,
 		&w.UpdatedAt,
 	)
@@ -743,6 +787,7 @@ func scanWatcherRow(rows *sql.Rows) (*WatcherRecord, error) {
 		&w.LastSuccessSyncAt,
 		&w.LastFailedSyncAt,
 		&w.LastErrorMessage,
+		&w.ConsecutiveFailures,
 		&w.CreatedAt,
 		&w.UpdatedAt,
 	)

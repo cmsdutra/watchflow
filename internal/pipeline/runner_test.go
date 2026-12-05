@@ -313,6 +313,80 @@ func TestPipelineRunner_TransientErrorAndRetry(t *testing.T) {
 	if w.Status != queue.WatcherDegraded {
 		t.Errorf("esperava status DEGRADED, obteve %s", w.Status)
 	}
+	if w.ConsecutiveFailures != 1 || w.LastFailedSyncAt == nil {
+		t.Errorf("falha transitória deveria contar na sequência e registrar o horário: %+v", w)
+	}
+}
+
+// Issue #6: um erro fatal que se repete a cada pull (o 'invalid path' de
+// 2026-11-21) deixava o watcher HEALTHY. Agora ele vai a DEGRADED, acumula a
+// sequência e volta a HEALTHY no primeiro sync bem-sucedido.
+func TestPipelineRunner_FatalErrorDegradesUntilSuccess(t *testing.T) {
+	store := setupTestStore(t)
+	reg := providers.NewRegistry()
+
+	var failing atomic.Bool
+	failing.Store(true)
+	step := &mockAction{
+		name: "git.safe_sync",
+		executeFunc: func(ctx *providers.StepContext) (*providers.StepResult, error) {
+			if failing.Load() {
+				return &providers.StepResult{
+					Success:      false,
+					ErrorMessage: "git merge --ff-only origin/master: error: invalid path 'a /b.md'",
+				}, nil
+			}
+			return &providers.StepResult{Success: true}, nil
+		},
+	}
+	_ = reg.Register(step)
+
+	runner := pipeline.NewRunner(store, reg, nil)
+	runner.RegisterWatcher(config.WatcherConfig{Name: "vault-notes", Path: "/tmp/test-vault"})
+	runner.RegisterPipeline("sync_pipe", config.Pipeline{
+		Steps: []config.Step{{Action: "git.safe_sync"}},
+	})
+
+	run := func(id string) *pipeline.RunResult {
+		t.Helper()
+		job := &queue.Job{ID: id, WatcherID: "vault-notes", PipelineName: "sync_pipe", MaxRetries: 3}
+		if err := store.EnqueueJob(job); err != nil {
+			t.Fatal(err)
+		}
+		res, _ := runner.ExecuteJob(context.Background(), job)
+		return res
+	}
+	watcher := func() *queue.WatcherRecord {
+		t.Helper()
+		w, err := store.GetWatcherByName("vault-notes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+
+	for i := 1; i <= 3; i++ {
+		res := run(fmt.Sprintf("pull-%d", i))
+		if res.Category != pipeline.CategoryFatal {
+			t.Fatalf("o cenário pressupõe erro fatal, obteve %v", res.Category)
+		}
+		w := watcher()
+		if w.Status != queue.WatcherDegraded {
+			t.Fatalf("após %d falha(s) fatal(is), status = %s; esperava DEGRADED", i, w.Status)
+		}
+		if w.ConsecutiveFailures != i {
+			t.Fatalf("após %d falha(s), sequência = %d", i, w.ConsecutiveFailures)
+		}
+	}
+
+	failing.Store(false)
+	if res := run("pull-ok"); !res.Success {
+		t.Fatalf("esperava sucesso após a correção: %v", res.Error)
+	}
+	w := watcher()
+	if w.Status != queue.WatcherHealthy || w.ConsecutiveFailures != 0 || w.LastErrorMessage != "" {
+		t.Errorf("sucesso deveria restaurar HEALTHY e zerar a sequência: %+v", w)
+	}
 }
 
 func TestPipelineRunner_TimeoutAbortsPipeline(t *testing.T) {

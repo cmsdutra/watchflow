@@ -107,6 +107,7 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 	sockPath := resolveSocketPath()
 	results = append(results, checkSocketPathLength(sockPath))
 	results = append(results, checkIPCSocket(sockPath))
+	results = append(results, checkSyncHealth(sockPath)...)
 
 	// 6. Repositórios dos Watchers configurados
 	if cfg != nil {
@@ -812,6 +813,60 @@ func checkIPCSocket(sockPath string) CheckResult {
 		Status:   StatusInfo,
 		Message:  fmt.Sprintf("daemon não está em execução (socket '%s' livre para inicialização)", cleanPath),
 	}
+}
+
+// checkSyncHealth pergunta ao daemon como foi o último sync de cada watcher.
+//
+// Sem daemon, ou com ele travado, não há o que dizer aqui: checkIPCSocket já
+// reporta essas situações, e repeti-las só faria barulho.
+func checkSyncHealth(sockPath string) []CheckResult {
+	client := ipc.NewClient(config.ExpandPath(sockPath))
+	if !client.IsDaemonRunning() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), livenessTimeout)
+	defer cancel()
+	client.SetTimeout(livenessTimeout)
+
+	status, err := client.Status(ctx)
+	if err != nil {
+		return nil
+	}
+	return evaluateSyncHealth(status.Watchers)
+}
+
+// evaluateSyncHealth transforma o estado de sync dos watchers em diagnóstico.
+//
+// Existe por causa da issue #6: um cofre ficou dois dias sem sincronizar com o
+// watcher reportando HEALTHY. Quem roda 'doctor' está procurando exatamente
+// esse tipo de problema, então a sequência de falhas aparece aqui com a
+// consequência dita por extenso.
+func evaluateSyncHealth(watchers []ipc.WatcherStatusDTO) []CheckResult {
+	var res []CheckResult
+	for _, w := range watchers {
+		if w.ConsecutiveFailures == 0 {
+			continue
+		}
+
+		since := "e nenhum sync bem-sucedido foi registrado"
+		if w.NoSuccessFor != "" {
+			since = "e o último sucesso foi há " + w.NoSuccessFor
+		}
+		msg := fmt.Sprintf("%d sync(s) falharam em sequência %s: alterações locais e remotas não estão sendo trocadas",
+			w.ConsecutiveFailures, since)
+		if w.LastError != "" {
+			msg += fmt.Sprintf(" (último erro: %s)", w.LastError)
+		}
+
+		res = append(res, CheckResult{
+			Category:    "Sincronização",
+			Name:        w.Name,
+			Status:      StatusWarn,
+			Message:     msg,
+			Remediation: fmt.Sprintf("Veja a causa com 'watchflow logs --watcher %s --level error'; depois de corrigir, 'watchflow sync %s' confirma.", w.Name, w.Name),
+		})
+	}
+	return res
 }
 
 func checkWatchers(cfg *config.Config) []CheckResult {

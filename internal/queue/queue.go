@@ -26,7 +26,8 @@ type WatcherStatus string
 const (
 	// WatcherHealthy indica operação regular e sincronização bem-sucedida.
 	WatcherHealthy WatcherStatus = "HEALTHY"
-	// WatcherDegraded indica falhas temporárias (rede offline, retries em andamento).
+	// WatcherDegraded indica que a última sincronização falhou: rede offline,
+	// retries em andamento ou um erro que se repete a cada pull.
 	WatcherDegraded WatcherStatus = "DEGRADED"
 	// WatcherPaused indica que a captura e os pipelines foram pausados pelo usuário.
 	WatcherPaused WatcherStatus = "PAUSED"
@@ -70,8 +71,11 @@ type WatcherRecord struct {
 	LastSuccessSyncAt *time.Time    `json:"last_success_sync_at,omitempty"`
 	LastFailedSyncAt  *time.Time    `json:"last_failed_sync_at,omitempty"`
 	LastErrorMessage  string        `json:"last_error_message,omitempty"`
-	CreatedAt         time.Time     `json:"created_at"`
-	UpdatedAt         time.Time     `json:"updated_at"`
+	// ConsecutiveFailures conta as sincronizações que falharam desde o último
+	// sucesso. Volta a zero no próximo sync bem-sucedido.
+	ConsecutiveFailures int       `json:"consecutive_failures"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 // PipelineRun registra o histórico de auditoria de cada execução de pipeline.

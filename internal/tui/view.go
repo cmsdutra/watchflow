@@ -360,6 +360,14 @@ func levelStyle(level string) lipgloss.Style {
 
 // lastActivity resume a atividade mais recente do watcher em uma coluna.
 func lastActivity(w ipc.WatcherStatusDTO) string {
+	// Com falhas em sequência, "último sync" sozinho parece normal mesmo
+	// quando é de dois dias atrás (issue #6): a sequência vem primeiro.
+	if w.ConsecutiveFailures > 0 {
+		if w.NoSuccessFor != "" {
+			return fmt.Sprintf("%d falha(s) seguidas · sem sync há %s", w.ConsecutiveFailures, w.NoSuccessFor)
+		}
+		return fmt.Sprintf("%d falha(s) seguidas · nunca sincronizou", w.ConsecutiveFailures)
+	}
 	if w.LastSuccessSyncAt != "" {
 		return "último sync: " + w.LastSuccessSyncAt
 	}

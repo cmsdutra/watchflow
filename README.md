@@ -662,11 +662,16 @@ Os estados possíveis de uma pasta:
 | Estado | Significado |
 |---|---|
 | `HEALTHY` | Tudo normal |
-| `DEGRADED` | Falhas temporárias, tentando de novo (rede fora, por exemplo) |
+| `DEGRADED` | O último sync falhou (rede fora, ou um erro que se repete a cada pull). Volta a `HEALTHY` sozinho no primeiro sync bem-sucedido |
 | `PAUSED` | Você pausou |
 | `CONFLICT_HALTED` | Parado esperando você resolver um conflito |
 | `STARTING` | O daemon acabou de subir e ainda não começou a vigiar a pasta |
 | `INACTIVE` | O daemon está de pé, mas a pasta não está sendo vigiada (desabilitada, ou falhou ao reiniciar num `reload`) |
+
+Com falhas em sequência, o `status` acrescenta uma linha abaixo da tabela
+dizendo quantos syncs falharam seguidos e há quanto tempo foi o último sucesso.
+O `watchflow doctor` também avisa. Uma falha isolada se resolve no próximo pull,
+mas um número que só cresce indica um erro que precisa da sua intervenção.
 
 Enquanto alguma pasta estiver em `STARTING`, o `status` mostra o daemon como
 `INICIANDO` em vez de `ATIVO`. Isso costuma levar menos de um segundo. Se o
@@ -802,9 +807,9 @@ o WatchFlow insiste, para ou desiste:
 
 | Categoria | Causas | Ação | Estado do watcher |
 |---|---|---|---|
-| **Transitória** | Rede fora, servidor Git indisponível, `index.lock` de terceiro | Job vai para `PENDING_RETRY`, com backoff exponencial e jitter (`min(300s, 5s × 2^tentativa + rand(0,3s))`) | `HEALTHY`, log em `WARN` |
+| **Transitória** | Rede fora, servidor Git indisponível, `index.lock` de terceiro | Job vai para `PENDING_RETRY`, com backoff exponencial e jitter (`min(300s, 5s × 2^tentativa + rand(0,3s))`) | `DEGRADED` até o próximo sucesso, log em `WARN` |
 | **Conflito** | Edição divergente do mesmo arquivo em duas máquinas | `git merge --abort` imediato, job `BLOCKED`, alerta ao usuário | `CONFLICT_HALTED`, exige intervenção |
-| **Fatal** | Caminho inexistente, permissão negada, Git ausente | Interrompe o watcher afetado | `DEGRADED`, log em `ERROR` |
+| **Fatal** | Caminho inexistente, permissão negada, Git ausente, caminho inválido no checkout | Job `FAILED`, sem retry. O próximo pull periódico tenta de novo | `DEGRADED` até o próximo sucesso, log em `ERROR` |
 
 ### Contribuindo
 

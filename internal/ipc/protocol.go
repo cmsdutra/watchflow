@@ -50,6 +50,11 @@ type WatcherStatusDTO struct {
 	LastSuccessSyncAt string `json:"last_success_sync_at,omitempty"`
 	LastFailedSyncAt  string `json:"last_failed_sync_at,omitempty"`
 	LastError         string `json:"last_error,omitempty"`
+	// ConsecutiveFailures conta os syncs que falharam desde o último sucesso.
+	ConsecutiveFailures int `json:"consecutive_failures,omitempty"`
+	// NoSuccessFor diz há quanto tempo não há sync bem-sucedido (ex.: "1d 22h").
+	// Só vem preenchido quando há falhas em sequência e já houve algum sucesso.
+	NoSuccessFor string `json:"no_success_for,omitempty"`
 }
 
 // SyncRequest parâmetros para o comando sync.

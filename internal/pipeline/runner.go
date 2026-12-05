@@ -319,15 +319,19 @@ func (r *Runner) ExecuteJob(ctx context.Context, job *queue.Job) (*RunResult, er
 				if err := r.store.MarkJobFailed(job.ID, errMsg, canRetry, backoff); err != nil {
 					runLog.Error("falha ao reagendar job para retry", slog.Any("error", err))
 				}
-				if err := r.store.UpdateWatcherStatus(job.WatcherID, queue.WatcherDegraded, errMsg); err != nil {
-					runLog.Error("falha ao marcar watcher como DEGRADED", slog.Any("error", err))
+				if err := r.store.UpdateWatcherSyncTime(job.WatcherID, false, errMsg); err != nil {
+					runLog.Error("falha ao registrar a falha no watcher", slog.Any("error", err))
 				}
 			case CategoryFatal:
 				if err := r.store.MarkJobFailed(job.ID, errMsg, false, 0); err != nil {
 					runLog.Error("falha ao marcar job como FAILED", slog.Any("error", err))
 				}
+				// Fatal não é retentado, mas o pull periódico repete o mesmo
+				// pipeline: um erro que não se resolve sozinho reaparece a cada
+				// ciclo. O watcher precisa sair de HEALTHY já na primeira falha,
+				// senão o sync para e o 'status' não mostra (issue #6).
 				if err := r.store.UpdateWatcherSyncTime(job.WatcherID, false, errMsg); err != nil {
-					runLog.Error("falha ao registrar horário da última falha", slog.Any("error", err))
+					runLog.Error("falha ao registrar a falha no watcher", slog.Any("error", err))
 				}
 			}
 		}

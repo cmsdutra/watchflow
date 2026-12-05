@@ -91,4 +91,38 @@ func renderStatusTable(s *ipc.StatusResponse, sockPath string) {
 
 	_ = w.Flush()
 	fmt.Println()
+
+	// A tabela mostra o último erro, mas não se ele é um tropeço isolado ou um
+	// sync parado há dias (issue #6). Isto fica embaixo, uma linha por watcher.
+	var warned bool
+	for _, wt := range s.Watchers {
+		if msg := failureSummary(wt); msg != "" {
+			fmt.Println(msg)
+			warned = true
+		}
+	}
+	if warned {
+		fmt.Println()
+	}
+}
+
+// failureSummary descreve uma sequência de falhas de sync, ou devolve "" quando
+// o último sync do watcher deu certo.
+func failureSummary(wt ipc.WatcherStatusDTO) string {
+	n := wt.ConsecutiveFailures
+	if n == 0 {
+		return ""
+	}
+
+	seq := "1 sync falhou"
+	if n > 1 {
+		seq = fmt.Sprintf("%d syncs falharam em sequência", n)
+	}
+
+	since := "nenhum sync bem-sucedido registrado"
+	if wt.NoSuccessFor != "" {
+		since = "último sucesso há " + wt.NoSuccessFor
+	}
+
+	return fmt.Sprintf("⚠ %s: %s; %s. Detalhes: watchflow logs --watcher %s", wt.Name, seq, since, wt.Name)
 }

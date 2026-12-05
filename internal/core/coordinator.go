@@ -1035,15 +1035,22 @@ func (c *Coordinator) Status(ctx context.Context) (*ipc.StatusResponse, error) {
 			statusStr = string(queue.WatcherPaused)
 		}
 
+		var noSuccessFor string
+		if w.ConsecutiveFailures > 0 && w.LastSuccessSyncAt != nil {
+			noSuccessFor = humanDuration(time.Since(*w.LastSuccessSyncAt))
+		}
+
 		dtos = append(dtos, ipc.WatcherStatusDTO{
-			ID:                w.ID,
-			Name:              w.Name,
-			Path:              w.Path,
-			Status:            statusStr,
-			LastEventAt:       lastEv,
-			LastSuccessSyncAt: lastSuccess,
-			LastFailedSyncAt:  lastFailed,
-			LastError:         w.LastErrorMessage,
+			ID:                  w.ID,
+			Name:                w.Name,
+			Path:                w.Path,
+			Status:              statusStr,
+			LastEventAt:         lastEv,
+			LastSuccessSyncAt:   lastSuccess,
+			LastFailedSyncAt:    lastFailed,
+			LastError:           w.LastErrorMessage,
+			ConsecutiveFailures: w.ConsecutiveFailures,
+			NoSuccessFor:        noSuccessFor,
 		})
 	}
 
@@ -1298,6 +1305,27 @@ func formatTime(t time.Time) string {
 		return ""
 	}
 	return t.Local().Format("2006-01-02 15:04:05")
+}
+
+// humanDuration resume um intervalo longo para leitura rápida no 'status':
+// "45min", "3h 10min", "1d 22h". Segundos não interessam a quem quer saber
+// há quanto tempo o cofre parou de sincronizar.
+func humanDuration(d time.Duration) string {
+	if d < time.Minute {
+		return "menos de 1min"
+	}
+	d = d.Truncate(time.Minute)
+	days := int(d / (24 * time.Hour))
+	hours := int(d % (24 * time.Hour) / time.Hour)
+	mins := int(d % time.Hour / time.Minute)
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%dd %dh", days, hours)
+	case hours > 0:
+		return fmt.Sprintf("%dh %dmin", hours, mins)
+	default:
+		return fmt.Sprintf("%dmin", mins)
+	}
 }
 
 // formatTimePtr é a variante para colunas anuláveis.
