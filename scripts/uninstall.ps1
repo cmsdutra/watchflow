@@ -162,6 +162,18 @@ if ((Test-Path $Prefix) -and -not (Get-ChildItem $Prefix -Force | Where-Object {
     Write-Skip "$Prefix ficará vazio após a autoexclusão do desinstalador"
 }
 
+# A identidade das notificações, gravada em HKCU pelo install.ps1. Sem o
+# binário ela não serve a nada, e é o tipo de resíduo que ninguém acha depois.
+$AumidKey = 'HKCU:\Software\Classes\AppUserModelId\WatchFlow.Daemon'
+if (Test-Path $AumidKey) {
+    try {
+        Remove-Item -Path $AumidKey -Recurse -Force
+        Write-Ok 'registro de notificações removido'
+    } catch {
+        Write-Warn2 "falha ao remover '$AumidKey': $($_.Exception.Message)"
+    }
+}
+
 # ---------------------------------------------------------------------------
 # 4. Dados do usuário
 # ---------------------------------------------------------------------------

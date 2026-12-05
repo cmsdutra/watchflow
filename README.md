@@ -366,7 +366,7 @@ notifications:
   on_success: false    # não avisa em sincronizações normais
   on_error: true
   on_conflict: true    # sempre avisa quando precisa da sua atenção
-  backend: "desktop"   # desktop, log ou webhook
+  backend: "desktop"   # desktop, log ou webhook (veja abaixo)
 
 watchers:
   - name: "meu-cofre"
@@ -398,6 +398,14 @@ pipelines:
 No Windows, um `socket_path` que use `${UID}` é ignorado, porque lá não existe
 UID. O socket vai para dentro do `state_dir`, e é isso que permite usar o mesmo
 arquivo nas duas plataformas.
+
+O backend `desktop` também serve às duas plataformas com o mesmo valor. No
+Linux ele usa o `notify-send`. No Windows ele mostra uma notificação nativa, e o
+alerta de conflito fica na tela até você dispensá-lo. Para a notificação se
+apresentar como "WatchFlow", o `install.ps1` registra o programa no Windows (em
+`HKCU`, sem exigir administrador). Sem esse registro, os alertas aparecem em
+nome do "Windows PowerShell". O `watchflow doctor` avisa nos dois casos: quando
+o backend não funciona e quando o registro falta.
 
 Dois campos merecem explicação, porque o nome sugere mais do que fazem:
 
@@ -759,13 +767,9 @@ Vale saber antes de adotar:
 - **No Windows, `make test` precisa de um compilador C.** O alvo usa `-race`, que
   exige cgo. Sem ele, use `go test ./...` — o projeto é Go puro e a suíte roda
   normalmente.
-- **No Windows não há notificação na área de trabalho.** O backend `desktop` usa
-  `notify-send`, que é do Linux; lá o daemon degrada para alertas somente em log
-  e avisa. Na prática isso significa que **um conflito de merge não te procura**:
-  o watcher entra em `CONFLICT_HALTED` e para de sincronizar em silêncio.
-  Enquanto não houver toast nativo
-  ([issue 001](docs/issues/001-notificador-desktop-windows.md)), verifique com
-  `watchflow status` de tempos em tempos.
+- **O modo Foco ou o Não Perturbe do Windows podem esconder o alerta de
+  conflito.** O alerta ainda fica guardado na Central de Notificações, e o
+  `watchflow status` continua mostrando `CONFLICT_HALTED`.
 - **Num console legado do Windows, a saída decorada pode sair truncada.** Emoji,
   cores e acentos são escritos em UTF-8; um console em codepage 850 os exibe
   errado. O Windows Terminal mostra tudo corretamente, e `chcp 65001` resolve

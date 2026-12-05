@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/watchflow/watchflow/internal/config"
 	"github.com/watchflow/watchflow/internal/ipc"
+	"github.com/watchflow/watchflow/internal/notify"
 	_ "modernc.org/sqlite"
 )
 
@@ -101,6 +102,11 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 
 	// 4b. Limite de MAX_PATH e colisões de caixa (Windows)
 	results = append(results, checkLongPaths(cfg))
+
+	// 4c. Notificações: sem elas, um conflito para o watcher em silêncio
+	if r, ok := checkNotificationBackend(cfg); ok {
+		results = append(results, r)
+	}
 	results = append(results, checkCaseCollisions(cfg)...)
 
 	// 5. Socket IPC e Daemon
@@ -816,6 +822,39 @@ func checkIPCSocket(sockPath string) CheckResult {
 		Status:   StatusInfo,
 		Message:  fmt.Sprintf("daemon não está em execução (socket '%s' livre para inicialização)", cleanPath),
 	}
+}
+
+// checkNotificationBackend confere se o backend 'desktop' funciona aqui (issue
+// 001). Quando ele falta, o daemon degrada para log e avisa só numa linha WARN
+// que ninguém lê antes de precisar, e um conflito de merge deixa de chegar ao
+// usuário. Devolve ok=false quando não há o que dizer (sem config, outro backend).
+func checkNotificationBackend(cfg *config.Config) (CheckResult, bool) {
+	if cfg == nil || cfg.Notifications.Backend != "desktop" {
+		return CheckResult{}, false
+	}
+	warning, err := notify.CheckDesktop()
+	return evaluateNotificationBackend(cfg.Notifications, warning, err), true
+}
+
+func evaluateNotificationBackend(n config.NotificationConfig, warning string, err error) CheckResult {
+	r := CheckResult{Category: "Notificações", Name: "Backend desktop"}
+	switch {
+	case !n.Enabled:
+		r.Status = StatusInfo
+		r.Message = "notificações desligadas (enabled: false); conflitos só aparecem em 'watchflow status'"
+	case err != nil:
+		r.Status = StatusWarn
+		r.Message = fmt.Sprintf("backend indisponível: %v. Alertas de conflito não chegarão à área de trabalho, só ao log", err)
+		r.Remediation = "Instale o pré-requisito indicado, ou use backend: \"webhook\" para receber os alertas por outro canal."
+	case warning != "":
+		r.Status = StatusWarn
+		r.Message = warning
+		r.Remediation = "Rode scripts/install.ps1 de novo; ele registra a identidade sem exigir administrador."
+	default:
+		r.Status = StatusOK
+		r.Message = "alertas chegam à área de trabalho"
+	}
+	return r
 }
 
 // staleBlockedAge é a idade a partir da qual um job BLOCKED provavelmente já

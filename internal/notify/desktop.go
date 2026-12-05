@@ -1,67 +1,25 @@
 package notify
 
-import (
-	"context"
-	"fmt"
-	"os/exec"
-	"strings"
+// O backend 'desktop' tem uma implementação por plataforma, escolhida por
+// GOOS e não por configuração: o mesmo config.yaml serve às duas máquinas.
+//
+//   - desktop_unix.go:    notify-send (libnotify)
+//   - desktop_windows.go: toast nativo, via PowerShell + WinRT
+//
+// Cada uma define desktopNotifier, newDesktopNotifier() e CheckDesktop().
+// Aqui fica o que as duas compartilham.
 
-	"github.com/watchflow/watchflow/internal/proc"
-)
+// detailLimit é o quanto do detalhe técnico (saída do git, caminhos) cabe no
+// corpo do alerta. O resto continua no log.
+const detailLimit = 400
 
-// notifySendBinary é o utilitário padrão de notificação desktop no Linux.
-const notifySendBinary = "notify-send"
-
-// desktopNotifier entrega alertas via notify-send (libnotify).
-type desktopNotifier struct {
-	binary string
-
-	// run é injetável para permitir teste sem sessão gráfica.
-	run func(ctx context.Context, name string, args ...string) error
-}
-
-func newDesktopNotifier() (*desktopNotifier, error) {
-	path, err := exec.LookPath(notifySendBinary)
-	if err != nil {
-		return nil, fmt.Errorf("'%s' não encontrado no PATH: %w", notifySendBinary, err)
-	}
-
-	return &desktopNotifier{binary: path, run: runCommand}, nil
-}
-
-func (d *desktopNotifier) Notify(ctx context.Context, n Notification) error {
+// desktopBody monta o corpo do alerta: a mensagem e, se houver, o detalhe.
+func desktopBody(n Notification) string {
 	body := n.Message
 	if n.Detail != "" {
-		body += "\n\n" + truncate(n.Detail, 400)
+		body += "\n\n" + truncate(n.Detail, detailLimit)
 	}
-
-	// Argumentos passados como slice: nunca interpolados em shell (invariante "sem shell", no README).
-	args := []string{
-		"--app-name=WatchFlow",
-		"--urgency=" + urgencyFor(n.Kind),
-		"--expire-time=" + expireForKind(n.Kind),
-		n.Title,
-		body,
-	}
-
-	if err := d.run(ctx, d.binary, args...); err != nil {
-		return fmt.Errorf("falha ao executar %s: %w", notifySendBinary, err)
-	}
-	return nil
-}
-
-func runCommand(ctx context.Context, name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
-	// O daemon roda sem console no Windows; um notificador de console abriria um.
-	proc.HideConsole(cmd)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return fmt.Errorf("%w: %s", err, msg)
-		}
-		return err
-	}
-	return nil
+	return body
 }
 
 func urgencyFor(kind Kind) string {

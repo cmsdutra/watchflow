@@ -10,7 +10,7 @@ máquina antes de virar linha do plano.
 
 | # | Título | Prioridade | Estado |
 |---|---|---|---|
-| [001](001-notificador-desktop-windows.md) | Notificador desktop para Windows | alta | aberta |
+| [001](001-notificador-desktop-windows.md) | Notificador desktop para Windows | alta | fechada |
 
 Ao fechar uma issue: mude o **Estado** no cabeçalho do arquivo e nesta tabela,
 e registre no commit o que ficou diferente do plano. Um plano que acertou tudo

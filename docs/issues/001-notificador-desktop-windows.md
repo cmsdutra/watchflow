@@ -1,7 +1,41 @@
 # 001 — Notificador desktop para Windows
 
-**Tipo:** feature · **Prioridade:** alta · **Estado:** aberta
-**Aberta em:** 2026-09-09 · **Área:** `internal/notify`
+**Tipo:** feature · **Prioridade:** alta · **Estado:** fechada
+**Aberta em:** 2026-09-09 · **Fechada em:** 2026-12-05 · **Área:** `internal/notify`
+
+---
+
+## Resolução
+
+Implementada a opção B, com três desvios do plano, todos medidos nesta
+máquina (Windows 11 build 26200):
+
+1. **Identidade pelo registro, não por atalho.** Uma chave em
+   `HKCU\Software\Classes\AppUserModelId\WatchFlow.Daemon` com `DisplayName`
+   basta para o toast aparecer como "WatchFlow". Isso foi confirmado por
+   observação humana, enviando três sondas: o ID do PowerShell apareceu, o ID
+   registrado só pelo registro apareceu como "WatchFlow (teste)", e um ID não
+   registrado foi descartado em silêncio. Com isso, a Fase 3 dispensa o bloco
+   COM (`IShellLink` + `IPropertyStore`) que o atalho exigiria. O backend
+   confere a chave a cada envio e, sem ela, usa o ID do PowerShell.
+2. **A costura de teste mudou de assinatura.** `run` passou a receber `env` à
+   parte, porque é por ele que o conteúdo viaja. A restrição 6 pedia a mesma
+   assinatura, mas isso não cabe no desenho sem interpolação. A testabilidade
+   sem sessão gráfica foi preservada.
+3. **Nem o histórico nem `Setting` provam a entrega.** O histórico da Central
+   de Notificações aceitou até o toast do ID não registrado, e `Setting` veio
+   vazio também para o ID registrado pelo registro. A verificação de entrega
+   foi visual.
+
+Perguntas em aberto, decididas:
+
+- **Fallback para conflito:** não haverá. Decisão de produto do usuário: o
+  toast fica na Central de Notificações, e `status`, `doctor` e `tui` seguem
+  mostrando `CONFLICT_HALTED`.
+- **`pwsh`:** não é procurado. O `powershell.exe` 5.1 está em toda instalação.
+
+Alerta de conflito real, enviado pelo código final: visível, identificado como
+"WatchFlow", acentos e metacaracteres corretos, 252 ms por envio.
 
 ---
 

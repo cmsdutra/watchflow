@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -426,5 +427,34 @@ func TestDoctor_StaleBlockedJobs(t *testing.T) {
 	}
 	if !strings.Contains(r.Remediation, "watchflow jobs discard --status BLOCKED") {
 		t.Errorf("deveria indicar o comando: %s", r.Remediation)
+	}
+}
+
+// Issue 001, critério 7: o doctor avisa quando o backend configurado não
+// funciona, dizendo a consequência, e não só o fato.
+func TestDoctor_EvaluateNotificationBackend(t *testing.T) {
+	on := config.NotificationConfig{Enabled: true, Backend: "desktop"}
+
+	if r := evaluateNotificationBackend(on, "", nil); r.Status != StatusOK {
+		t.Errorf("backend funcionando deveria ser OK: %+v", r)
+	}
+
+	r := evaluateNotificationBackend(on, "", errors.New("'notify-send' não encontrado no PATH"))
+	if r.Status != StatusWarn || !strings.Contains(r.Message, "conflito não chegarão à área de trabalho") {
+		t.Errorf("indisponível deveria avisar a consequência: %+v", r)
+	}
+
+	r = evaluateNotificationBackend(on, `os alertas aparecem como "Windows PowerShell"`, nil)
+	if r.Status != StatusWarn || !strings.Contains(r.Remediation, "install.ps1") {
+		t.Errorf("identidade degradada deveria avisar e indicar o instalador: %+v", r)
+	}
+
+	off := config.NotificationConfig{Enabled: false, Backend: "desktop"}
+	if r := evaluateNotificationBackend(off, "", errors.New("x")); r.Status != StatusInfo {
+		t.Errorf("notificações desligadas são escolha do usuário, não falha: %+v", r)
+	}
+
+	if _, ok := checkNotificationBackend(&config.Config{Notifications: config.NotificationConfig{Backend: "webhook"}}); ok {
+		t.Error("outro backend não é assunto desta checagem")
 	}
 }

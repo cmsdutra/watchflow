@@ -389,6 +389,27 @@ if (-not $NoService) {
 }
 
 # ---------------------------------------------------------------------------
+# 5b. Identidade das notificações
+# ---------------------------------------------------------------------------
+#
+# O alerta de conflito é um toast do Windows, e o Windows só exibe toast de um
+# app que conhece: um ID não registrado tem o alerta descartado em silêncio.
+# Registrar o ID em HKCU faz o toast se apresentar como "WatchFlow". Sem isso o
+# daemon ainda notifica, mas em nome do "Windows PowerShell". Não exige admin.
+# O ID precisa ser igual a WatchflowAUMID em internal/notify/desktop_windows.go.
+
+Write-Step 'Registrando o WatchFlow para notificações'
+$AumidKey = 'HKCU:\Software\Classes\AppUserModelId\WatchFlow.Daemon'
+try {
+    $null = New-Item -Path $AumidKey -Force
+    $null = New-ItemProperty -Path $AumidKey -Name 'DisplayName' -Value 'WatchFlow' -PropertyType String -Force
+    Write-Ok 'alertas aparecerão como "WatchFlow"'
+} catch {
+    Write-Warn2 "falha ao registrar a identidade das notificações: $($_.Exception.Message)"
+    Write-Warn2 'Os alertas ainda funcionam, mas aparecem como "Windows PowerShell".'
+}
+
+# ---------------------------------------------------------------------------
 # 6. Próximos passos
 # ---------------------------------------------------------------------------
 
