@@ -52,9 +52,10 @@ func TestValidate(t *testing.T) {
 			"exclude":          []string{".obsidian/**", ".venv/**"},
 			"direction":        "bidirectional",
 			"state_file":       ".watchflow-mirror.json",
-			"delete":           true,
-			"prune_empty_dirs": true,
-			"suppress_echo":    false,
+			"delete":                true,
+			"prune_empty_dirs":      true,
+			"suppress_echo":         false,
+			"only_on_local_changes": true,
 		},
 		{"target": "/tmp/lite", "direction": "push"},
 		{"target": "/tmp/lite", "direction": "pull"},
@@ -80,6 +81,7 @@ func TestValidate(t *testing.T) {
 		{"target": "/tmp/lite", "delete": "yes"},
 		{"target": "/tmp/lite", "prune_empty_dirs": "no"},
 		{"target": "/tmp/lite", "suppress_echo": 1},
+		{"target": "/tmp/lite", "only_on_local_changes": "true"},
 		{"target": "/tmp/lite", "state_file": ""},
 	}
 
@@ -423,6 +425,51 @@ func TestExecuteSuppressEcho(t *testing.T) {
 
 	if !normalizer.DefaultEchoSuppressor.IsSuppressed(filepath.Join(dst, "nota.md")) {
 		t.Errorf("esperava nota.md suprimida no DefaultEchoSuppressor quando suppress_echo=true")
+	}
+}
+
+func TestExecuteOnlyOnLocalChanges(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+	writeTestFile(t, src, "nota.md", "conteudo")
+
+	action := &SyncAction{}
+	params := map[string]interface{}{
+		"target":                dst,
+		"only_on_local_changes": true,
+	}
+
+	// Sem ChangedFiles (ex.: disparado por pull_interval): deve pular sem copiar nada.
+	resSkip, err := action.Execute(&providers.StepContext{
+		Context:    context.Background(),
+		BasePath:   src,
+		StepParams: params,
+	})
+	if err != nil {
+		t.Fatalf("esperava skip sem erro, obteve: %v", err)
+	}
+	if !resSkip.Success || !resSkip.Skipped {
+		t.Fatalf("esperava Skipped=true, obteve: %+v", resSkip)
+	}
+	if fileExists(dst, "nota.md") {
+		t.Errorf("nota.md não deveria ter sido copiada sem alterações locais")
+	}
+
+	// Com ChangedFiles (disparado por edição local): deve espelhar normalmente.
+	resRun, err := action.Execute(&providers.StepContext{
+		Context:      context.Background(),
+		BasePath:     src,
+		ChangedFiles: []string{"nota.md"},
+		StepParams:   params,
+	})
+	if err != nil {
+		t.Fatalf("esperava sucesso com ChangedFiles, obteve: %v", err)
+	}
+	if !resRun.Success || resRun.Skipped {
+		t.Fatalf("esperava execução efetiva, obteve: %+v", resRun)
+	}
+	if readTestFile(t, dst, "nota.md") != "conteudo" {
+		t.Errorf("nota.md deveria ter sido espelhada quando há alteração local")
 	}
 }
 

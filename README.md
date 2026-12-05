@@ -497,7 +497,10 @@ sentidos, adicione também `mirror.sync` ao pipeline do watcher espelhado — co
 `include`/`exclude`, `pull_interval` curto (ex.: `"30s"`) e ambos compartilhando
 o **mesmo** `state_file` (ex.: `state_file: "~/repos/chaos-lite/.watchflow-mirror.json"`).
 Como o `mirror.sync` compara hashes SHA-256 e pula quando os dois lados já estão
-iguais, colocar o step nos dois pipelines é idempotente e não gera loop.
+iguais, colocar o step nos dois pipelines é idempotente e não gera loop. Em
+ambientes com dois computadores ligados ao mesmo tempo, você também pode definir
+`only_on_local_changes: true` no pipeline do cofre principal para que o espelho
+só dispare quando houver edição local (pulando em execuções de `pull_interval`).
 
 ---
 

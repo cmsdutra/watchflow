@@ -133,4 +133,5 @@ pipelines:
       #       - ".venv/**"
       #     delete: true
       #     prune_empty_dirs: true
+      #     only_on_local_changes: false        # true: pula o espelho em pull_interval sem edição local
       #     state_file: ".watchflow-mirror.json"

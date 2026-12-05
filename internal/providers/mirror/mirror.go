@@ -40,14 +40,15 @@ func (a *SyncAction) Name() string {
 }
 
 type parsedParams struct {
-	target         string
-	include        []string
-	exclude        []string
-	direction      Direction
-	stateFile      string
-	allowDelete    bool
-	pruneEmptyDirs bool
-	suppressEcho   bool
+	target             string
+	include            []string
+	exclude            []string
+	direction          Direction
+	stateFile          string
+	allowDelete        bool
+	pruneEmptyDirs     bool
+	suppressEcho       bool
+	onlyOnLocalChanges bool
 }
 
 // Validate valida os parâmetros da action 'mirror.sync' antes da execução.
@@ -60,6 +61,7 @@ func parseParams(params map[string]interface{}) (*parsedParams, error) {
 	if err := rejectUnknownParams(params,
 		"target", "include", "exclude", "direction",
 		"state_file", "delete", "prune_empty_dirs", "suppress_echo",
+		"only_on_local_changes",
 	); err != nil {
 		return nil, err
 	}
@@ -147,6 +149,14 @@ func parseParams(params map[string]interface{}) (*parsedParams, error) {
 		out.suppressEcho = b
 	}
 
+	if rawLocal, ok := params["only_on_local_changes"]; ok {
+		b, ok := rawLocal.(bool)
+		if !ok {
+			return nil, fmt.Errorf("parâmetro 'only_on_local_changes' deve ser um booleano")
+		}
+		out.onlyOnLocalChanges = b
+	}
+
 	// Compila os globs na validação para rejeitar erros de sintaxe já no 'config validate'.
 	stateRel := ""
 	if !filepath.IsAbs(out.stateFile) {
@@ -176,6 +186,14 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 			Success:      false,
 			ErrorMessage: err.Error(),
 		}, err
+	}
+
+	if params.onlyOnLocalChanges && len(ctx.ChangedFiles) == 0 {
+		return &providers.StepResult{
+			Success: true,
+			Skipped: true,
+			Output:  "only_on_local_changes ativo sem alterações locais; espelhamento pulado",
+		}, nil
 	}
 
 	basePath := filepath.Clean(expandHome(ctx.BasePath))
