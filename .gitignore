@@ -28,6 +28,5 @@ logs/
 .vscode/
 *.swp
 
-
 AGENTS.md
 CLAUDE.md
