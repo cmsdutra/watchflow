@@ -1,0 +1,584 @@
+package mirror
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/watchflow/watchflow/internal/locking"
+	"github.com/watchflow/watchflow/internal/normalizer"
+	"github.com/watchflow/watchflow/internal/providers"
+)
+
+const (
+	targetLockTimeout   = 3 * time.Second
+	preOpSuppressWindow = 5 * time.Second
+	echoTailWindow      = 2 * time.Second
+)
+
+func init() {
+	_ = providers.Register(&SyncAction{})
+}
+
+// Register registra todas as ações do provedor Mirror no catálogo especificado.
+func Register(reg *providers.Registry) error {
+	return reg.Register(&SyncAction{})
+}
+
+// SyncAction implementa a action 'mirror.sync', realizando espelhamento
+// seletivo bidirecional (ou unidirecional) de 3 vias entre BasePath e target.
+type SyncAction struct{}
+
+// Name retorna o identificador canônico da action.
+func (a *SyncAction) Name() string {
+	return "mirror.sync"
+}
+
+type parsedParams struct {
+	target         string
+	include        []string
+	exclude        []string
+	direction      Direction
+	stateFile      string
+	allowDelete    bool
+	pruneEmptyDirs bool
+	suppressEcho   bool
+}
+
+// Validate valida os parâmetros da action 'mirror.sync' antes da execução.
+func (a *SyncAction) Validate(params map[string]interface{}) error {
+	_, err := parseParams(params)
+	return err
+}
+
+func parseParams(params map[string]interface{}) (*parsedParams, error) {
+	if err := rejectUnknownParams(params,
+		"target", "include", "exclude", "direction",
+		"state_file", "delete", "prune_empty_dirs", "suppress_echo",
+	); err != nil {
+		return nil, err
+	}
+
+	out := &parsedParams{
+		direction:      DirectionBidirectional,
+		stateFile:      DefaultStateFile,
+		allowDelete:    true,
+		pruneEmptyDirs: true,
+		suppressEcho:   false,
+	}
+
+	if params == nil {
+		return nil, fmt.Errorf("parâmetro obrigatório 'target' não fornecido")
+	}
+
+	rawTarget, ok := params["target"]
+	if !ok {
+		return nil, fmt.Errorf("parâmetro obrigatório 'target' não fornecido")
+	}
+	targetStr, ok := rawTarget.(string)
+	if !ok || strings.TrimSpace(targetStr) == "" {
+		return nil, fmt.Errorf("parâmetro 'target' deve ser uma string não vazia")
+	}
+	out.target = strings.TrimSpace(targetStr)
+
+	if rawInc, ok := params["include"]; ok {
+		list, err := toStringSlice(rawInc, "include")
+		if err != nil {
+			return nil, err
+		}
+		out.include = list
+	}
+
+	if rawExc, ok := params["exclude"]; ok {
+		list, err := toStringSlice(rawExc, "exclude")
+		if err != nil {
+			return nil, err
+		}
+		out.exclude = list
+	}
+
+	if rawDir, ok := params["direction"]; ok {
+		dirStr, ok := rawDir.(string)
+		if !ok {
+			return nil, fmt.Errorf("parâmetro 'direction' deve ser uma string")
+		}
+		switch Direction(strings.TrimSpace(dirStr)) {
+		case DirectionBidirectional, DirectionPush, DirectionPull:
+			out.direction = Direction(strings.TrimSpace(dirStr))
+		default:
+			return nil, fmt.Errorf("parâmetro 'direction' inválido '%s'; use: bidirectional, push, pull", dirStr)
+		}
+	}
+
+	if rawState, ok := params["state_file"]; ok {
+		stateStr, ok := rawState.(string)
+		if !ok || strings.TrimSpace(stateStr) == "" {
+			return nil, fmt.Errorf("parâmetro 'state_file' deve ser uma string não vazia")
+		}
+		out.stateFile = strings.TrimSpace(stateStr)
+	}
+
+	if rawDel, ok := params["delete"]; ok {
+		b, ok := rawDel.(bool)
+		if !ok {
+			return nil, fmt.Errorf("parâmetro 'delete' deve ser um booleano")
+		}
+		out.allowDelete = b
+	}
+
+	if rawPrune, ok := params["prune_empty_dirs"]; ok {
+		b, ok := rawPrune.(bool)
+		if !ok {
+			return nil, fmt.Errorf("parâmetro 'prune_empty_dirs' deve ser um booleano")
+		}
+		out.pruneEmptyDirs = b
+	}
+
+	if rawEcho, ok := params["suppress_echo"]; ok {
+		b, ok := rawEcho.(bool)
+		if !ok {
+			return nil, fmt.Errorf("parâmetro 'suppress_echo' deve ser um booleano")
+		}
+		out.suppressEcho = b
+	}
+
+	// Compila os globs na validação para rejeitar erros de sintaxe já no 'config validate'.
+	stateRel := ""
+	if !filepath.IsAbs(out.stateFile) {
+		stateRel = out.stateFile
+	}
+	if _, err := NewMatcher(out.include, out.exclude, stateRel); err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+// Execute executa o espelhamento seletivo entre BasePath (A) e target (B).
+func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult, error) {
+	if ctx == nil || ctx.BasePath == "" {
+		return nil, fmt.Errorf("caminho base do watcher não fornecido")
+	}
+
+	runCtx := ctx.Context
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
+
+	params, err := parseParams(ctx.StepParams)
+	if err != nil {
+		return &providers.StepResult{
+			Success:      false,
+			ErrorMessage: err.Error(),
+		}, err
+	}
+
+	basePath := filepath.Clean(expandHome(ctx.BasePath))
+	targetPath := filepath.Clean(expandHome(params.target))
+
+	if err := os.MkdirAll(targetPath, 0o755); err != nil {
+		return &providers.StepResult{
+			Success:      false,
+			ErrorMessage: fmt.Sprintf("falha ao preparar diretório destino '%s': %v", targetPath, err),
+		}, err
+	}
+
+	canonBase := canonicalDir(basePath)
+	canonTarget := canonicalDir(targetPath)
+	if canonBase == canonTarget {
+		err := fmt.Errorf("origem e destino do espelhamento apontam para o mesmo diretório '%s'", canonBase)
+		return &providers.StepResult{
+			Success:      false,
+			ErrorMessage: err.Error(),
+		}, err
+	}
+
+	// Adquire trava sobre os diretórios envolvidos sem risco de deadlock AB-BA.
+	unlock, transient, lockErr := acquireMirrorLocks(runCtx, basePath, targetPath, ctx.RepoLockHeld)
+	if lockErr != nil {
+		return &providers.StepResult{
+			Success:      false,
+			TransientErr: transient,
+			ErrorMessage: fmt.Sprintf("falha ao adquirir trava do diretório destino '%s': %v", targetPath, lockErr),
+		}, lockErr
+	}
+	defer unlock()
+
+	statePath, stateRel := resolveStatePath(targetPath, params.stateFile)
+	matcher, err := NewMatcher(params.include, params.exclude, stateRel)
+	if err != nil {
+		return &providers.StepResult{
+			Success:      false,
+			ErrorMessage: err.Error(),
+		}, err
+	}
+
+	manifest, err := LoadManifest(statePath)
+	if err != nil {
+		return &providers.StepResult{
+			Success:      false,
+			ErrorMessage: err.Error(),
+		}, err
+	}
+
+	filesA, err := scanDirectory(runCtx, basePath, matcher)
+	if err != nil {
+		return &providers.StepResult{
+			Success:      false,
+			ErrorMessage: fmt.Sprintf("falha ao varrer origem '%s': %v", basePath, err),
+		}, err
+	}
+
+	filesB, err := scanDirectory(runCtx, targetPath, matcher)
+	if err != nil {
+		return &providers.StepResult{
+			Success:      false,
+			ErrorMessage: fmt.Sprintf("falha ao varrer destino '%s': %v", targetPath, err),
+		}, err
+	}
+
+	plan := Plan(manifest.Files, filesA, filesB, PlanOptions{
+		Direction: params.direction,
+		Delete:    params.allowDelete,
+	})
+
+	// Regra anti-data-loss: havendo qualquer conflito, aborta antes de tocar no disco.
+	if len(plan.Conflicts) > 0 {
+		msg := formatConflicts(plan.Conflicts)
+		return &providers.StepResult{
+			Success:      false,
+			ConflictErr:  true,
+			ErrorMessage: msg,
+			Output:       msg,
+		}, fmt.Errorf("%w: %s", providers.ErrConflict, msg)
+	}
+
+	_, stateStatErr := os.Stat(statePath)
+	stateExists := stateStatErr == nil
+	stateUnchanged := stateExists && mapsEqual(manifest.Files, plan.NextState)
+
+	if !plan.HasChanges() && stateUnchanged {
+		return &providers.StepResult{
+			Success: true,
+			Skipped: true,
+			Output:  "nenhuma alteração a espelhar",
+		}, nil
+	}
+
+	affected := make([]string, 0, len(plan.CopyAtoB)+len(plan.CopyBtoA)+len(plan.DeleteA)+len(plan.DeleteB))
+
+	for _, rel := range plan.CopyAtoB {
+		if err := runCtx.Err(); err != nil {
+			return &providers.StepResult{Success: false, ErrorMessage: err.Error()}, err
+		}
+		src := filepath.Join(basePath, filepath.FromSlash(rel))
+		dst := filepath.Join(targetPath, filepath.FromSlash(rel))
+		if err := applyCopy(src, dst, params.suppressEcho); err != nil {
+			return &providers.StepResult{
+				Success:      false,
+				ErrorMessage: fmt.Sprintf("falha ao copiar '%s' para destino: %v", rel, err),
+			}, err
+		}
+		affected = append(affected, rel)
+	}
+
+	for _, rel := range plan.CopyBtoA {
+		if err := runCtx.Err(); err != nil {
+			return &providers.StepResult{Success: false, ErrorMessage: err.Error()}, err
+		}
+		src := filepath.Join(targetPath, filepath.FromSlash(rel))
+		dst := filepath.Join(basePath, filepath.FromSlash(rel))
+		if err := applyCopy(src, dst, params.suppressEcho); err != nil {
+			return &providers.StepResult{
+				Success:      false,
+				ErrorMessage: fmt.Sprintf("falha ao copiar '%s' para origem: %v", rel, err),
+			}, err
+		}
+		affected = append(affected, rel)
+	}
+
+	for _, rel := range plan.DeleteB {
+		if err := runCtx.Err(); err != nil {
+			return &providers.StepResult{Success: false, ErrorMessage: err.Error()}, err
+		}
+		dst := filepath.Join(targetPath, filepath.FromSlash(rel))
+		if err := applyDelete(dst, targetPath, params.pruneEmptyDirs, params.suppressEcho); err != nil {
+			return &providers.StepResult{
+				Success:      false,
+				ErrorMessage: fmt.Sprintf("falha ao remover '%s' do destino: %v", rel, err),
+			}, err
+		}
+		affected = append(affected, rel)
+	}
+
+	for _, rel := range plan.DeleteA {
+		if err := runCtx.Err(); err != nil {
+			return &providers.StepResult{Success: false, ErrorMessage: err.Error()}, err
+		}
+		dst := filepath.Join(basePath, filepath.FromSlash(rel))
+		if err := applyDelete(dst, basePath, params.pruneEmptyDirs, params.suppressEcho); err != nil {
+			return &providers.StepResult{
+				Success:      false,
+				ErrorMessage: fmt.Sprintf("falha ao remover '%s' da origem: %v", rel, err),
+			}, err
+		}
+		affected = append(affected, rel)
+	}
+
+	if !stateUnchanged {
+		if params.suppressEcho {
+			normalizer.DefaultEchoSuppressor.Suppress(statePath, preOpSuppressWindow)
+		}
+		nextManifest := &Manifest{
+			Version: currentManifestVersion,
+			Files:   plan.NextState,
+		}
+		if err := SaveManifest(statePath, nextManifest); err != nil {
+			return &providers.StepResult{
+				Success:      false,
+				ErrorMessage: fmt.Sprintf("falha ao salvar manifesto '%s': %v", statePath, err),
+			}, err
+		}
+		if params.suppressEcho {
+			normalizer.DefaultEchoSuppressor.SuppressContent(statePath, echoTailWindow)
+		}
+	}
+
+	output := fmt.Sprintf("espelhamento concluído (A→B: %d, B→A: %d, del A: %d, del B: %d)",
+		len(plan.CopyAtoB), len(plan.CopyBtoA), len(plan.DeleteA), len(plan.DeleteB))
+
+	return &providers.StepResult{
+		Success:       true,
+		AffectedPaths: affected,
+		Output:        output,
+	}, nil
+}
+
+func applyCopy(src, dst string, suppressEcho bool) error {
+	if suppressEcho {
+		normalizer.DefaultEchoSuppressor.Suppress(dst, preOpSuppressWindow)
+	}
+	if err := copyFileAtomic(src, dst); err != nil {
+		return err
+	}
+	if suppressEcho {
+		normalizer.DefaultEchoSuppressor.SuppressContent(dst, echoTailWindow)
+	}
+	return nil
+}
+
+func applyDelete(dst, root string, pruneEmpty, suppressEcho bool) error {
+	if suppressEcho {
+		normalizer.DefaultEchoSuppressor.Suppress(dst, preOpSuppressWindow)
+	}
+	if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if suppressEcho {
+		normalizer.DefaultEchoSuppressor.Suppress(dst, echoTailWindow)
+	}
+	if pruneEmpty {
+		pruneEmptyParents(filepath.Dir(dst), root)
+	}
+	return nil
+}
+
+// pruneEmptyParents remove diretórios ancestrais vazios até (sem incluir) root.
+func pruneEmptyParents(dir, root string) {
+	cleanRoot := filepath.Clean(root)
+	cur := filepath.Clean(dir)
+	for cur != cleanRoot && cur != "." && cur != string(filepath.Separator) {
+		if !strings.HasPrefix(cur, cleanRoot+string(filepath.Separator)) {
+			break
+		}
+		entries, err := os.ReadDir(cur)
+		if err != nil || len(entries) > 0 {
+			break
+		}
+		if err := os.Remove(cur); err != nil {
+			break
+		}
+		cur = filepath.Dir(cur)
+	}
+}
+
+// scanDirectory percorre root e retorna o mapa relPath(slash) -> sha256 apenas
+// para arquivos regulares que casam com matcher. Diretórios excluídos são podados.
+func scanDirectory(ctx context.Context, root string, matcher *Matcher) (map[string]string, error) {
+	files := make(map[string]string)
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if path == root {
+			return nil
+		}
+
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(rel)
+
+		if d.IsDir() {
+			if matcher.ShouldSkipDir(relSlash) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		// Ignora symlinks e arquivos especiais para não escapar da raiz nem travar em pipes.
+		if !d.Type().IsRegular() {
+			return nil
+		}
+
+		if !matcher.MatchFile(relSlash) {
+			return nil
+		}
+
+		h, err := hashFile(path)
+		if err != nil {
+			return fmt.Errorf("falha ao calcular hash de '%s': %w", relSlash, err)
+		}
+		files[relSlash] = h
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+// acquireMirrorLocks trava BasePath e targetPath sem risco de deadlock AB-BA.
+func acquireMirrorLocks(ctx context.Context, basePath, targetPath string, baseAlreadyHeld bool) (func(), bool, error) {
+	if baseAlreadyHeld {
+		lockCtx, cancel := context.WithTimeout(ctx, targetLockTimeout)
+		defer cancel()
+		unlockTarget, err := locking.DefaultRepoLocker.LockContext(lockCtx, targetPath)
+		if err != nil {
+			// Se o contexto pai não foi cancelado, o destino está ocupado por outro pipeline: erro transitório.
+			transient := ctx.Err() == nil
+			return nil, transient, err
+		}
+		return unlockTarget, false, nil
+	}
+
+	// Sem trava prévia: ordena lexicograficamente para evitar deadlock entre dois chamadores.
+	first, second := basePath, targetPath
+	if canonicalDir(second) < canonicalDir(first) {
+		first, second = second, first
+	}
+
+	unlockFirst, err := locking.DefaultRepoLocker.LockContext(ctx, first)
+	if err != nil {
+		return nil, ctx.Err() == nil, err
+	}
+
+	lockCtx, cancel := context.WithTimeout(ctx, targetLockTimeout)
+	defer cancel()
+	unlockSecond, err := locking.DefaultRepoLocker.LockContext(lockCtx, second)
+	if err != nil {
+		unlockFirst()
+		return nil, ctx.Err() == nil, err
+	}
+
+	return func() {
+		unlockSecond()
+		unlockFirst()
+	}, false, nil
+}
+
+func resolveStatePath(targetPath, stateFile string) (absPath string, relForMatcher string) {
+	expanded := expandHome(stateFile)
+	if filepath.IsAbs(expanded) {
+		cleanAbs := filepath.Clean(expanded)
+		if rel, err := filepath.Rel(targetPath, cleanAbs); err == nil && !strings.HasPrefix(rel, "..") {
+			return cleanAbs, filepath.ToSlash(rel)
+		}
+		return cleanAbs, ""
+	}
+	cleanRel := filepath.Clean(expanded)
+	return filepath.Join(targetPath, cleanRel), filepath.ToSlash(cleanRel)
+}
+
+func expandHome(path string) string {
+	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if path == "~" {
+				return home
+			}
+			return filepath.Join(home, path[2:])
+		}
+	}
+	return path
+}
+
+func canonicalDir(path string) string {
+	clean := filepath.Clean(path)
+	if realPath, err := filepath.EvalSymlinks(clean); err == nil {
+		return realPath
+	}
+	return clean
+}
+
+func mapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		if vb, ok := b[k]; !ok || va != vb {
+			return false
+		}
+	}
+	return true
+}
+
+func toStringSlice(raw interface{}, field string) ([]string, error) {
+	switch v := raw.(type) {
+	case []string:
+		return v, nil
+	case []interface{}:
+		out := make([]string, 0, len(v))
+		for i, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("parâmetro '%s[%d]' deve ser uma string", field, i)
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("parâmetro '%s' deve ser uma lista de strings", field)
+	}
+}
+
+func rejectUnknownParams(params map[string]interface{}, allowed ...string) error {
+	if len(params) == 0 {
+		return nil
+	}
+	valid := make(map[string]bool, len(allowed))
+	for _, k := range allowed {
+		valid[k] = true
+	}
+	var unknown []string
+	for k := range params {
+		if !valid[k] {
+			unknown = append(unknown, k)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return fmt.Errorf("parâmetro(s) desconhecido(s) em mirror.sync: %s (aceitos: %s)",
+			strings.Join(unknown, ", "), strings.Join(allowed, ", "))
+	}
+	return nil
+}

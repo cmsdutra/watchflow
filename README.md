@@ -466,6 +466,7 @@ watchflow stop; watchflow start --detach            # Windows
 | `git.commit` | Cria o commit (nunca cria commits vazios) |
 | `git.safe_sync` | Sincroniza com o servidor de forma segura |
 | `git.push` | Envia os commits |
+| `mirror.sync` | Espelhamento seletivo bidirecional (ou unidirecional) de 3 vias entre a pasta vigiada e um diretório `target`, filtrando por `include`/`exclude` e parando em conflito (`CONFLICT_HALTED`) sem sobrescrever nada |
 
 **Nomes de arquivo que o Windows não aceita ficam fora do commit.** Um nome com
 espaço ou ponto no fim, com `< > : " | ? * \`, ou chamado `CON`, `PRN`, `AUX`,

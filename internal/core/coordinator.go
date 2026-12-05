@@ -22,8 +22,9 @@ import (
 	"github.com/watchflow/watchflow/internal/notify"
 	"github.com/watchflow/watchflow/internal/pipeline"
 	"github.com/watchflow/watchflow/internal/providers"
-	// Registra os provedores de ações Git no catálogo global providers.DefaultRegistry via init()
+	// Registra os provedores de ações no catálogo global providers.DefaultRegistry via init()
 	_ "github.com/watchflow/watchflow/internal/providers/git"
+	_ "github.com/watchflow/watchflow/internal/providers/mirror"
 	"github.com/watchflow/watchflow/internal/queue"
 	"github.com/watchflow/watchflow/internal/watcher"
 )
