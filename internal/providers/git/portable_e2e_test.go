@@ -59,7 +59,7 @@ func TestAdd_HoldsWindowsInvalidPathsOutOfCommit(t *testing.T) {
 		t.Fatalf("esperava aviso citando 2 arquivos, obteve %q", res.Warnings)
 	}
 
-	tree := sb.MustRunGit("ls-tree", "-r", "--name-only", "HEAD")
+	tree := headTree(sb)
 	if !strings.Contains(tree, "boa.md") {
 		t.Errorf("o arquivo válido do mesmo lote deveria ter sido commitado:\n%s", tree)
 	}
@@ -86,7 +86,7 @@ func TestAdd_PortablePathsDisabled(t *testing.T) {
 	if len(res.Warnings) != 0 {
 		t.Errorf("com portable_paths: false não deveria haver aviso: %q", res.Warnings)
 	}
-	if tree := sb.MustRunGit("ls-tree", "-r", "--name-only", "HEAD"); !strings.Contains(tree, "Reunião") {
+	if tree := headTree(sb); !strings.Contains(tree, "Reunião") {
 		t.Errorf("com a verificação desligada o arquivo deveria ser commitado:\n%s", tree)
 	}
 }
@@ -99,4 +99,11 @@ func TestAdd_ValidatesPortablePathsParam(t *testing.T) {
 	if err := a.Validate(map[string]interface{}{"portable_paths": false}); err != nil {
 		t.Errorf("portable_paths booleano deveria ser aceito: %v", err)
 	}
+}
+
+// headTree lista os caminhos do HEAD sem o escape de core.quotePath: com ele,
+// "Reunião" sai como "Reuni\303\243o" e uma checagem de ausência por substring
+// passaria sem checar nada.
+func headTree(sb *testutil.GitSandbox) string {
+	return strings.ReplaceAll(sb.MustRunGit("ls-tree", "-r", "-z", "--name-only", "HEAD"), "\x00", "\n")
 }
