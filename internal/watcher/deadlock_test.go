@@ -122,7 +122,7 @@ func TestSuspendUnderChurnDoesNotDeadlock(t *testing.T) {
 // Cenário A: pastas criadas em rajada com o watcher rodando. O eventLoop chama
 // Add para cada pasta nova; antes do pump ele parava de entregar eventos.
 func TestBurstMkdirKeepsDeliveringEvents(t *testing.T) {
-	root := t.TempDir()
+	root := canonicalTempDir(t)
 	w, err := New("burst", root)
 	if err != nil {
 		t.Fatal(err)

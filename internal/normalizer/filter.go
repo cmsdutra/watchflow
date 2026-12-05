@@ -96,7 +96,7 @@ func (f *Filter) SetEchoSuppressor(es *EchoSuppressor) {
 
 // ShouldIgnore avalia se o caminho especificado deve ser descartado por casamento com regras de ignore ou supressão de eco.
 func (f *Filter) ShouldIgnore(absPath string) bool {
-	cleanPath := filepath.Clean(absPath)
+	cleanPath := canonicalPath(absPath)
 	slashPath := filepath.ToSlash(cleanPath)
 
 	// Proteção de segurança: eventos fora da raiz monitorada são rejeitados
@@ -147,7 +147,7 @@ const dirContentsProbe = "__watchflow_dir_probe__"
 // com qualquer filho, e a pasta pode ser pulada com segurança. Só os globs
 // entram na conta; a supressão de eco é por arquivo e não se aplica aqui.
 func (f *Filter) IgnoresDirContents(dir string) bool {
-	child := filepath.Join(filepath.Clean(dir), dirContentsProbe)
+	child := filepath.Join(canonicalPath(dir), dirContentsProbe)
 
 	rel, err := filepath.Rel(f.baseDir, child)
 	if err != nil || strings.HasPrefix(rel, "..") {
@@ -171,14 +171,15 @@ func (f *Filter) Normalize(event watcher.FileEvent) (*NormalizedEvent, bool) {
 		return nil, false
 	}
 
-	rel, err := filepath.Rel(f.baseDir, event.Path)
+	cleanPath := canonicalPath(event.Path)
+	rel, err := filepath.Rel(f.baseDir, cleanPath)
 	if err != nil {
 		return nil, false
 	}
 
 	return &NormalizedEvent{
 		WatcherName: event.WatcherName,
-		AbsPath:     event.Path,
+		AbsPath:     cleanPath,
 		RelPath:     filepath.ToSlash(rel),
 		Op:          event.Op,
 		Timestamp:   event.Timestamp,

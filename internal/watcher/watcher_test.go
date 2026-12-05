@@ -75,8 +75,21 @@ func TestWatcherInitialTree(t *testing.T) {
 	}
 }
 
+// canonicalTempDir devolve t.TempDir() resolvido com EvalSymlinks. No runner
+// Windows do CI, t.TempDir() pode usar o nome curto 8.3 (RUNNER~1), enquanto
+// watcher.New expande para runneradmin; sem canonicidade, a comparação de
+// caminhos falha.
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if realDir, err := filepath.EvalSymlinks(dir); err == nil {
+		return realDir
+	}
+	return dir
+}
+
 func TestWatcherFileEvents(t *testing.T) {
-	tempDir := t.TempDir()
+	tempDir := canonicalTempDir(t)
 	subDir := filepath.Join(tempDir, "sub")
 	if err := os.MkdirAll(subDir, 0755); err != nil {
 		t.Fatalf("falha ao criar sub: %v", err)
@@ -127,7 +140,7 @@ func TestWatcherFileEvents(t *testing.T) {
 }
 
 func TestWatcherDynamicSubdirectoryCreation(t *testing.T) {
-	tempDir := t.TempDir()
+	tempDir := canonicalTempDir(t)
 
 	w, err := New("dynamic-test", tempDir)
 	if err != nil {
@@ -213,7 +226,7 @@ func TestWatcherSuspendReleasesWatches(t *testing.T) {
 func TestWatcherResumeRewalksReorganizedTree(t *testing.T) {
 	forceSuspendSupport(t)
 
-	tempDir := t.TempDir()
+	tempDir := canonicalTempDir(t)
 	origem := filepath.Join(tempDir, "inbox", "projeto")
 	if err := os.MkdirAll(origem, 0755); err != nil {
 		t.Fatalf("falha ao criar árvore inicial: %v", err)
