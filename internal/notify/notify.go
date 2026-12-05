@@ -262,6 +262,20 @@ func Failure(watcher, pipeline, detail string) Notification {
 	}
 }
 
+// Partial monta o alerta de sync parcial: o pipeline terminou e o resto foi
+// sincronizado, mas algo ficou para trás e só o usuário resolve (ex.: arquivo
+// com nome inválido no Windows mantido fora do commit). É um erro para fins de
+// on_error porque exige ação, ainda que nada tenha falhado.
+func Partial(watcher, detail string) Notification {
+	return Notification{
+		Kind:    KindError,
+		Watcher: watcher,
+		Title:   fmt.Sprintf("WatchFlow: sync incompleto em '%s'", watcher),
+		Message: "Parte das alterações ficou fora da sincronização e precisa da sua ação; o restante foi sincronizado.",
+		Detail:  detail,
+	}
+}
+
 // Success monta o alerta de sincronização concluída (silencioso por padrão).
 func Success(watcher string, files int, duration time.Duration) Notification {
 	return Notification{

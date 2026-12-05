@@ -845,6 +845,16 @@ func evaluateSyncHealth(watchers []ipc.WatcherStatusDTO) []CheckResult {
 	var res []CheckResult
 	for _, w := range watchers {
 		if w.ConsecutiveFailures == 0 {
+			// Sync parcial (issue #7): o sync anda, mas algo ficou para trás.
+			if w.Status == "DEGRADED" && w.LastError != "" {
+				res = append(res, CheckResult{
+					Category:    "Sincronização",
+					Name:        w.Name,
+					Status:      StatusWarn,
+					Message:     "o último sync foi concluído com pendência: " + w.LastError,
+					Remediation: "Resolva a pendência descrita (ex.: renomeie o arquivo); o próximo sync completo volta o watcher a HEALTHY.",
+				})
+			}
 			continue
 		}
 

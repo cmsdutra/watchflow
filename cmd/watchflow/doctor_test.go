@@ -382,4 +382,12 @@ func TestDoctor_EvaluateSyncHealth(t *testing.T) {
 	if !strings.Contains(res[1].Message, "nenhum sync bem-sucedido") {
 		t.Errorf("watcher que nunca sincronizou deveria dizer isso: %s", res[1].Message)
 	}
+
+	// Issue #7: sync parcial não tem sequência de falhas, mas ainda é aviso.
+	partial := evaluateSyncHealth([]ipc.WatcherStatusDTO{
+		{Name: "chaos", Status: "DEGRADED", LastError: "1 arquivo(s) fora do commit"},
+	})
+	if len(partial) != 1 || partial[0].Status != StatusWarn || !strings.Contains(partial[0].Message, "fora do commit") {
+		t.Errorf("sync parcial deveria gerar WARN com o motivo: %+v", partial)
+	}
 }

@@ -52,8 +52,13 @@ func (a *AddAction) Name() string {
 
 // Validate valida os parâmetros opcionais da action 'git.add'.
 func (a *AddAction) Validate(params map[string]interface{}) error {
-	if err := rejectUnknownParams("git.add", params, "pathspec", "all"); err != nil {
+	if err := rejectUnknownParams("git.add", params, "pathspec", "all", "portable_paths"); err != nil {
 		return err
+	}
+	if val, ok := params["portable_paths"]; ok {
+		if _, ok := val.(bool); !ok {
+			return fmt.Errorf("parâmetro 'portable_paths' deve ser um booleano")
+		}
 	}
 	if val, ok := params["pathspec"]; ok {
 		if _, ok := val.(string); !ok {
@@ -151,11 +156,129 @@ func (a *AddAction) Execute(ctx *providers.StepContext) (*providers.StepResult, 
 		output += ": " + addOut
 	}
 
+	// 4. Tira do stage o que a máquina Windows não conseguiria fazer checkout.
+	// Desligável por pipeline com portable_paths: false, para quem só sincroniza
+	// entre Linux e macOS e quer nomes com ':' ou '?'.
+	var warnings []string
+	if v, ok := ctx.StepParams["portable_paths"].(bool); !ok || v {
+		held, qErr := holdNonPortablePaths(ctx.Context, ctx.BasePath)
+		if qErr != nil {
+			// Na dúvida, não commita: um caminho inválido publicado trava
+			// todas as máquinas Windows, e um commit adiado não perde nada.
+			return &providers.StepResult{
+				Success:      false,
+				ErrorMessage: fmt.Sprintf("falha ao verificar nomes de arquivo no stage: %v", qErr),
+			}, qErr
+		}
+		if len(held) > 0 {
+			warnings = append(warnings, describeHeldPaths(held))
+		}
+	}
+
 	return &providers.StepResult{
 		Success:       true,
 		AffectedPaths: affected,
 		Output:        output,
+		Warnings:      warnings,
 	}, nil
+}
+
+// heldPath é um caminho mantido fora do commit e o motivo.
+type heldPath struct {
+	path   string
+	reason string
+}
+
+// holdNonPortablePaths tira do stage os caminhos novos que o Windows recusaria
+// e devolve quais foram. Os arquivos continuam intactos no disco: só não entram
+// no commit, e voltam a entrar sozinhos quando forem renomeados.
+//
+// Só caminhos novos (adicionados, copiados, destino de rename) são checados. Um
+// caminho inválido que já está no histórico não piora por ser editado, e
+// segurá-lo não o tiraria das máquinas Windows.
+func holdNonPortablePaths(ctx context.Context, repo string) ([]heldPath, error) {
+	out, err := runGit(ctx, repo, "diff", "--cached", "--name-status", "-z", "-M", "--diff-filter=ACR")
+	if err != nil {
+		return nil, err
+	}
+
+	var held []heldPath
+	var untrack, restore []string
+	fields := strings.Split(out, "\x00")
+	for i := 0; i < len(fields); i++ {
+		status := fields[i]
+		if status == "" {
+			continue
+		}
+		switch status[0] {
+		case 'R', 'C':
+			if i+2 >= len(fields) {
+				return nil, fmt.Errorf("saída inesperada de 'git diff --name-status': %q", out)
+			}
+			oldPath, newPath := fields[i+1], fields[i+2]
+			i += 2
+			reason := windowsPathProblem(newPath)
+			if reason == "" {
+				continue
+			}
+			held = append(held, heldPath{newPath, reason})
+			if status[0] == 'R' {
+				// Num rename, o índice tem a remoção do nome antigo e a adição
+				// do novo. Segurar só o novo publicaria a remoção, e a nota
+				// sumiria das outras máquinas. Os dois voltam ao estado do HEAD.
+				restore = append(restore, oldPath, newPath)
+			} else {
+				untrack = append(untrack, newPath)
+			}
+		default:
+			if i+1 >= len(fields) {
+				return nil, fmt.Errorf("saída inesperada de 'git diff --name-status': %q", out)
+			}
+			path := fields[i+1]
+			i++
+			if reason := windowsPathProblem(path); reason != "" {
+				held = append(held, heldPath{path, reason})
+				untrack = append(untrack, path)
+			}
+		}
+	}
+
+	// --literal-pathspecs: '*' e '?' são exatamente os caracteres que motivam
+	// isto, e como pathspec seriam curingas. "todos*.md" casaria com arquivos
+	// válidos, e 'rm --cached' neles publicaria a remoção.
+	if len(untrack) > 0 {
+		args := append([]string{"--literal-pathspecs", "rm", "--cached", "-q", "--"}, untrack...)
+		if _, err := runGit(ctx, repo, args...); err != nil {
+			return nil, err
+		}
+	}
+	if len(restore) > 0 {
+		args := append([]string{"--literal-pathspecs", "reset", "-q", "--"}, restore...)
+		if _, err := runGit(ctx, repo, args...); err != nil {
+			return nil, err
+		}
+	}
+	return held, nil
+}
+
+// maxHeldListed limita quantos caminhos a mensagem cita; o resto vira contagem.
+const maxHeldListed = 5
+
+func describeHeldPaths(held []heldPath) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d arquivo(s) fora do commit por terem nome inválido no Windows: ", len(held))
+	for i, h := range held {
+		if i == maxHeldListed {
+			fmt.Fprintf(&b, "; e mais %d", len(held)-maxHeldListed)
+			break
+		}
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		fmt.Fprintf(&b, "'%s' (%s)", h.path, h.reason)
+	}
+	b.WriteString(". Renomeie para voltar a sincronizar")
+	return b.String()
 }
 
 // CommitAction implementa a action 'git.commit', gravando alterações staged sem criar commits vazios.

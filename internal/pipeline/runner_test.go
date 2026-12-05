@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -386,6 +387,57 @@ func TestPipelineRunner_FatalErrorDegradesUntilSuccess(t *testing.T) {
 	w := watcher()
 	if w.Status != queue.WatcherHealthy || w.ConsecutiveFailures != 0 || w.LastErrorMessage != "" {
 		t.Errorf("sucesso deveria restaurar HEALTHY e zerar a sequência: %+v", w)
+	}
+}
+
+// Issue #7: um step que conteve um problema (arquivo fora do commit) deixa o
+// pipeline seguir até o fim, mas o aviso chega ao watcher, à auditoria e ao
+// RunResult, de onde o coordenador notifica.
+func TestPipelineRunner_StepWarningMakesPartialSuccess(t *testing.T) {
+	store := setupTestStore(t)
+	reg := providers.NewRegistry()
+
+	add := &mockAction{
+		name: "git.add",
+		executeFunc: func(ctx *providers.StepContext) (*providers.StepResult, error) {
+			return &providers.StepResult{
+				Success:  true,
+				Warnings: []string{"1 arquivo(s) fora do commit por terem nome inválido no Windows"},
+			}, nil
+		},
+	}
+	push := &mockAction{name: "git.push"}
+	_ = reg.Register(add)
+	_ = reg.Register(push)
+
+	runner := pipeline.NewRunner(store, reg, nil)
+	runner.RegisterWatcher(config.WatcherConfig{Name: "vault-notes", Path: "/tmp/test-vault"})
+	runner.RegisterPipeline("sync_pipe", config.Pipeline{
+		Steps: []config.Step{{Action: "git.add"}, {Action: "git.push"}},
+	})
+
+	job := &queue.Job{ID: "job-partial", WatcherID: "vault-notes", PipelineName: "sync_pipe", MaxRetries: 3}
+	_ = store.EnqueueJob(job)
+
+	res, err := runner.ExecuteJob(context.Background(), job)
+	if err != nil || !res.Success {
+		t.Fatalf("o pipeline deveria terminar com sucesso: %+v, %v", res, err)
+	}
+	if push.Count() != 1 {
+		t.Errorf("os steps seguintes deveriam rodar; push executou %d vez(es)", push.Count())
+	}
+	if !strings.Contains(res.Warning, "fora do commit") {
+		t.Errorf("RunResult.Warning = %q", res.Warning)
+	}
+
+	w, _ := store.GetWatcherByName("vault-notes")
+	if w.Status != queue.WatcherDegraded || !strings.Contains(w.LastErrorMessage, "fora do commit") {
+		t.Errorf("watcher deveria ficar DEGRADED com o motivo: %+v", w)
+	}
+
+	runs, _ := store.ListRecentRuns("vault-notes", 1)
+	if len(runs) != 1 || runs[0].Status != "SUCCESS" || !strings.Contains(runs[0].ErrorDetails, "fora do commit") {
+		t.Errorf("a auditoria deveria registrar o sucesso com o motivo: %+v", runs)
 	}
 }
 

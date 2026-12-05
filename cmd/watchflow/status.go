@@ -106,11 +106,16 @@ func renderStatusTable(s *ipc.StatusResponse, sockPath string) {
 	}
 }
 
-// failureSummary descreve uma sequência de falhas de sync, ou devolve "" quando
-// o último sync do watcher deu certo.
+// failureSummary descreve uma sequência de falhas de sync ou um sync parcial,
+// ou devolve "" quando o último sync do watcher deu certo por inteiro.
 func failureSummary(wt ipc.WatcherStatusDTO) string {
 	n := wt.ConsecutiveFailures
 	if n == 0 {
+		// Sync parcial (issue #7): o último sync foi, mas deixou algo para
+		// trás. Não há sequência de falhas, então o aviso é outro.
+		if wt.Status == "DEGRADED" && wt.LastError != "" {
+			return fmt.Sprintf("⚠ %s: sincronizando, mas com pendência: %s", wt.Name, wt.LastError)
+		}
 		return ""
 	}
 

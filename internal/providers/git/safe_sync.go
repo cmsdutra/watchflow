@@ -200,6 +200,9 @@ func (a *SafeSyncAction) Execute(ctx *providers.StepContext) (*providers.StepRes
 	if behind > 0 && ahead == 0 {
 		ffOut, ffErr := runGit(ctx.Context, ctx.BasePath, "merge", "--ff-only", remoteRef)
 		if ffErr != nil {
+			if res, err := invalidPathFailure(ffErr); res != nil {
+				return res, err
+			}
 			return &providers.StepResult{
 				Success:      false,
 				ErrorMessage: fmt.Sprintf("fast-forward falhou inesperadamente: %v", ffErr),
@@ -219,6 +222,16 @@ func (a *SafeSyncAction) Execute(ctx *providers.StepContext) (*providers.StepRes
 			Success: true,
 			Output:  fmt.Sprintf("merge de 3 vias concluído sem conflitos (%d remotos, %d locais): %s", behind, ahead, mergeOut),
 		}, nil
+	}
+
+	// Caminho inválido no Windows não é conflito: nada diverge entre as
+	// máquinas, o checkout é que é impossível aqui. Tratá-lo como conflito
+	// levaria a CONFLICT_HALTED e pediria ao usuário uma resolução de merge
+	// que não existe. O --abort é só limpeza: o Git costuma desistir antes de
+	// iniciar o merge, e então não há o que abortar.
+	if res, err := invalidPathFailure(mergeErr); res != nil {
+		_, _ = runGit(context.Background(), ctx.BasePath, "merge", "--abort")
+		return res, err
 	}
 
 	// Conflito de merge detectado! Protocolo Anti-Data-Loss acionado imediatamente:

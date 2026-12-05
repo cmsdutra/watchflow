@@ -454,10 +454,30 @@ watchflow stop; watchflow start --detach            # Windows
 | Ação | O que faz |
 |---|---|
 | `git.check_locks` | Espera travas de outros programas saírem |
-| `git.add` | Adiciona as mudanças ao próximo commit |
+| `git.add` | Adiciona as mudanças ao próximo commit. Arquivos com nome inválido no Windows ficam de fora (veja abaixo) |
 | `git.commit` | Cria o commit (nunca cria commits vazios) |
 | `git.safe_sync` | Sincroniza com o servidor de forma segura |
 | `git.push` | Envia os commits |
+
+**Nomes de arquivo que o Windows não aceita ficam fora do commit.** Um nome com
+espaço ou ponto no fim, com `< > : " | ? * \`, ou chamado `CON`, `PRN`, `AUX`,
+`NUL`, `COM1`–`COM9` ou `LPT1`–`LPT9` (com qualquer extensão) é aceito pelo
+Linux e pelo macOS. Mas, uma vez publicado, ele trava todo pull de qualquer
+máquina Windows. O `git.add` tira esses arquivos do stage e sincroniza o resto
+do lote normalmente. O arquivo continua intacto no disco, a pasta fica
+`DEGRADED` com o nome e o motivo no `status`, e você recebe uma notificação.
+Depois que você renomeia o arquivo, ele entra no próximo commit sozinho. Quem só
+sincroniza entre Linux e macOS pode desligar isso no step:
+
+```yaml
+      - action: "git.add"
+        params:
+          portable_paths: false
+```
+
+Se um arquivo assim já estiver no remoto, o pull da máquina Windows falha
+dizendo qual é o arquivo e o que fazer: renomeá-lo ou removê-lo numa máquina
+Linux/macOS, ou pela interface web do repositório.
 
 ---
 

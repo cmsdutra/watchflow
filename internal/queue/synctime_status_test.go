@@ -115,3 +115,37 @@ func TestConsecutiveFailuresCountAndReset(t *testing.T) {
 		t.Errorf("sucesso deveria restaurar HEALTHY, ficou %s", rec.Status)
 	}
 }
+
+// Issue #7: sync parcial (o resto foi, mas um arquivo ficou fora do commit)
+// conta como sucesso no horário e na sequência, mas não deixa o watcher HEALTHY.
+func TestSyncPartialSuccessStaysDegraded(t *testing.T) {
+	store := newStoreWithWatcher(t)
+	if err := store.UpdateWatcherSyncTime("w", false, "falha anterior"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.UpdateWatcherSyncTime("w", true, "1 arquivo(s) fora do commit"); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := store.GetWatcher("w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Status != queue.WatcherDegraded {
+		t.Errorf("sync parcial deveria deixar DEGRADED, ficou %s", rec.Status)
+	}
+	if rec.LastErrorMessage != "1 arquivo(s) fora do commit" {
+		t.Errorf("o motivo deveria ficar em last_error_message: %q", rec.LastErrorMessage)
+	}
+	if rec.ConsecutiveFailures != 0 || rec.LastSuccessSyncAt == nil {
+		t.Errorf("sync parcial é sucesso: zera a sequência e grava o horário: %+v", rec)
+	}
+
+	// Corrigido o nome, o próximo sync completo limpa tudo.
+	if err := store.UpdateWatcherSyncTime("w", true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ = store.GetWatcher("w"); rec.Status != queue.WatcherHealthy || rec.LastErrorMessage != "" {
+		t.Errorf("sync completo deveria restaurar HEALTHY e limpar o motivo: %+v", rec)
+	}
+}

@@ -179,6 +179,8 @@ func TestFailureSummary(t *testing.T) {
 		want []string // trechos esperados; nil = sem linha
 	}{
 		{"saudável", ipc.WatcherStatusDTO{Name: "chaos"}, nil},
+		{"sync parcial", ipc.WatcherStatusDTO{Name: "chaos", Status: "DEGRADED", LastError: "1 arquivo(s) fora do commit"},
+			[]string{"chaos: sincronizando, mas com pendência: 1 arquivo(s) fora do commit"}},
 		{"uma falha", ipc.WatcherStatusDTO{Name: "chaos", ConsecutiveFailures: 1, NoSuccessFor: "2min"},
 			[]string{"chaos: 1 sync falhou", "último sucesso há 2min", "watchflow logs --watcher chaos"}},
 		{"falha persistente", ipc.WatcherStatusDTO{Name: "chaos", ConsecutiveFailures: 157, NoSuccessFor: "1d 22h"},

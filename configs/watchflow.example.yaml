@@ -87,6 +87,9 @@ pipelines:
       # Step 2: Adiciona as modificações da árvore de trabalho.
       # all: true  -> git add -A (varre a árvore inteira)
       # all: false -> adiciona apenas os arquivos do lote que disparou o job
+      # portable_paths (padrão true) mantém fora do commit nomes que o Windows
+      # recusa (espaço/ponto no fim, < > : " | ? * \, CON, NUL...); defina
+      # false se o cofre nunca for aberto no Windows.
       - action: "git.add"
         params:
           all: true

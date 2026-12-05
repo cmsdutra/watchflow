@@ -868,6 +868,12 @@ func (c *Coordinator) notifyJobOutcome(ctx context.Context, job *queue.Job, res 
 	}
 
 	switch {
+	case execErr == nil && res.Success && res.Warning != "":
+		// Sync parcial: o resto foi, mas algo ficou para trás e só o usuário
+		// resolve (ex.: renomear arquivo com nome inválido no Windows). O
+		// dispatcher suprime a repetição idêntica a cada pull.
+		_ = c.notifier.Notify(ctx, notify.Partial(job.WatcherID, res.Warning))
+
 	case execErr == nil && res.Success:
 		_ = c.notifier.Notify(ctx, notify.Success(job.WatcherID, len(job.PayloadFiles), res.Duration))
 

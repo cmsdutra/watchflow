@@ -280,6 +280,11 @@ func (s *Store) UpdateWatcherStatus(id string, status WatcherStatus, lastErr str
 // Sucesso grava o horário, zera a sequência de falhas e restaura HEALTHY.
 // Falha grava horário e motivo, soma um à sequência e leva HEALTHY a DEGRADED.
 //
+// Sucesso com lastErr preenchido é um sync parcial: o que podia ir foi, mas um
+// step conteve um problema que exige o usuário (ex.: arquivo mantido fora do
+// commit por nome inválido no Windows, issue #7). Conta como sucesso no horário
+// e zera a sequência, mas fica DEGRADED com o motivo em last_error_message.
+//
 // Antes a falha só gravava o horário. Um pipeline que falhava sempre (em
 // 2026-11-21, um caminho inválido no Windows travava todo merge) deixou o
 // watcher HEALTHY por dois dias, e só last_error_message denunciava o problema.
@@ -293,12 +298,16 @@ func (s *Store) UpdateWatcherSyncTime(id string, success bool, lastErr string) e
 		_, err := s.db.Exec(`
 		UPDATE watchers
 		SET last_success_sync_at = CURRENT_TIMESTAMP,
-			status = CASE WHEN status IN ('PAUSED', 'CONFLICT_HALTED') THEN status ELSE 'HEALTHY' END,
-			last_error_message = '',
+			status = CASE
+				WHEN status IN ('PAUSED', 'CONFLICT_HALTED') THEN status
+				WHEN ?1 <> '' THEN 'DEGRADED'
+				ELSE 'HEALTHY'
+			END,
+			last_error_message = ?1,
 			consecutive_failures = 0,
 			updated_at = CURRENT_TIMESTAMP
-		WHERE id = ?;
-		`, id)
+		WHERE id = ?2;
+		`, lastErr, id)
 		return err
 	}
 

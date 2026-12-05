@@ -41,6 +41,10 @@ type StepResult struct {
 	ErrorMessage  string
 	AffectedPaths []string
 	Output        string
+	// Warnings são pendências que o step conteve sem falhar: o pipeline segue
+	// e termina com sucesso, mas o watcher não fica HEALTHY enquanto houver
+	// algum. Ex.: arquivos mantidos fora do commit por nome inválido no Windows.
+	Warnings []string
 }
 
 // ActionProvider define o contrato que todo provider e ação de pipeline deve implementar.

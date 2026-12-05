@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +39,9 @@ type RunResult struct {
 	Error       error
 	Category    ErrorCategory
 	StepResults map[string]*providers.StepResult
+	// Warning junta os avisos dos steps de um pipeline que terminou com
+	// sucesso mas deixou algo para trás. Vazio num sucesso completo.
+	Warning string
 
 	// WillRetry indica que o job foi reagendado e terá nova tentativa.
 	// Permite ao chamador distinguir uma falha transitória de uma definitiva
@@ -354,6 +358,19 @@ func (r *Runner) ExecuteJob(ctx context.Context, job *queue.Job) (*RunResult, er
 	// 7. Sucesso Completo
 	runLog.Info("pipeline concluído", slog.Duration("duracao", duration), slog.Int("steps", len(pipe.Steps)))
 
+	// Avisos de steps: o sync andou, mas algo ficou para trás e o usuário
+	// precisa saber. Na ordem dos steps, para a mensagem ser estável.
+	var warnings []string
+	for _, step := range pipe.Steps {
+		if res := jobCtx.StepResults[step.Action]; res != nil {
+			warnings = append(warnings, res.Warnings...)
+		}
+	}
+	warning := strings.Join(warnings, " | ")
+	if warning != "" {
+		runLog.Warn("pipeline concluído com ressalva", slog.String("detalhe", warning))
+	}
+
 	if r.store != nil {
 		if err := r.store.RecordPipelineRun(&queue.PipelineRun{
 			ID:           runID,
@@ -362,6 +379,7 @@ func (r *Runner) ExecuteJob(ctx context.Context, job *queue.Job) (*RunResult, er
 			PipelineName: job.PipelineName,
 			Status:       "SUCCESS",
 			DurationMs:   durationMs,
+			ErrorDetails: warning,
 		}); err != nil {
 			runLog.Error("falha ao registrar auditoria da execução bem-sucedida", slog.Any("error", err))
 		}
@@ -369,7 +387,7 @@ func (r *Runner) ExecuteJob(ctx context.Context, job *queue.Job) (*RunResult, er
 			// Job ficaria preso em RUNNING e seria reprocessado no próximo boot
 			runLog.Error("falha ao marcar job como COMPLETED", slog.Any("error", err))
 		}
-		if err := r.store.UpdateWatcherSyncTime(job.WatcherID, true, ""); err != nil {
+		if err := r.store.UpdateWatcherSyncTime(job.WatcherID, true, warning); err != nil {
 			runLog.Error("falha ao registrar horário do último sucesso", slog.Any("error", err))
 		}
 	}
@@ -382,6 +400,7 @@ func (r *Runner) ExecuteJob(ctx context.Context, job *queue.Job) (*RunResult, er
 		Success:     true,
 		Duration:    duration,
 		StepResults: jobCtx.StepResults,
+		Warning:     warning,
 	}, nil
 }
 

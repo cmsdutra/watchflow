@@ -182,3 +182,33 @@ func TestConflictNotificationRespectsOptOut(t *testing.T) {
 		}
 	}
 }
+
+// partialAction simula o git.add que manteve um arquivo fora do commit.
+type partialAction struct{ name string }
+
+func (a *partialAction) Name() string                          { return a.name }
+func (a *partialAction) Validate(map[string]interface{}) error { return nil }
+func (a *partialAction) Execute(*providers.StepContext) (*providers.StepResult, error) {
+	return &providers.StepResult{
+		Success:  true,
+		Warnings: []string{"1 arquivo(s) fora do commit por terem nome inválido no Windows: 'a: b.md'"},
+	}, nil
+}
+
+// Issue #7: o sync parcial termina com sucesso, mas o usuário precisa saber
+// que um arquivo ficou para trás, senão ele só descobre na outra máquina.
+func TestPartialSyncTriggersNotification(t *testing.T) {
+	notifs := runCoordinatorWithNotifications(t,
+		config.NotificationConfig{Enabled: true, OnError: true, Backend: "log"},
+		&partialAction{name: "test.notify.partial"})
+
+	for _, n := range notifs {
+		if n["kind"] == "error" {
+			if d, _ := n["detalhe"].(string); !strings.Contains(d, "'a: b.md'") {
+				t.Errorf("a notificação deveria citar o arquivo retido: %v", n)
+			}
+			return
+		}
+	}
+	t.Fatalf("esperava notificação de sync incompleto, obteve: %v", notifs)
+}
