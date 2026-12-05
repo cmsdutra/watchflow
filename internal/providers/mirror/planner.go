@@ -8,6 +8,7 @@ import (
 // Direction controla o sentido do espelhamento entre BasePath (A) e Target (B).
 type Direction string
 
+// Modos de direção suportados pelo espelhamento.
 const (
 	DirectionBidirectional Direction = "bidirectional"
 	DirectionPush          Direction = "push"
