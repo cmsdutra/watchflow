@@ -488,6 +488,17 @@ Se um arquivo assim já estiver no remoto, o pull da máquina Windows falha
 dizendo qual é o arquivo e o que fazer: renomeá-lo ou removê-lo numa máquina
 Linux/macOS, ou pela interface web do repositório.
 
+**Espelhamento bidirecional com `mirror.sync` entre dois watchers.** Se o step
+`mirror.sync` estiver apenas no pipeline do cofre principal, alterações feitas no
+repositório espelhado (ex.: vindas do celular) só voltam para o principal no
+próximo `pull_interval` do cofre principal. Para propagar rápido nos dois
+sentidos, adicione também `mirror.sync` ao pipeline do watcher espelhado — com
+`target` apontando de volta para o cofre principal, os mesmos padrões de
+`include`/`exclude`, `pull_interval` curto (ex.: `"30s"`) e ambos compartilhando
+o **mesmo** `state_file` (ex.: `state_file: "~/repos/chaos-lite/.watchflow-mirror.json"`).
+Como o `mirror.sync` compara hashes SHA-256 e pula quando os dois lados já estão
+iguais, colocar o step nos dois pipelines é idempotente e não gera loop.
+
 ---
 
 ## Uso diário
