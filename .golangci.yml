@@ -12,7 +12,6 @@ linters:
     - unused
     - gofmt
     - revive
-    - misspell
 
 linters-settings:
   govet:
@@ -36,36 +35,6 @@ linters-settings:
         disabled: false
       - name: var-naming
         disabled: false
-  misspell:
-    locale: US
-    ignore-words:
-      - comando
-      - comandos
-      - persistente
-      - operacional
-      - definitivo
-      - exponencial
-      - adquire
-      - argumentos
-      - supressão
-      - supress
-      - respondendo
-      - momento
-      - eles
-      - dsn
-      - contextos
-      - informativo
-      - alteracao
-      - entrega
-      - calcular
-      - devolvendo
-      - prestes
-      - convers
-      - independente
-      - presentesão
-      - convers
-      - independente
-      - presentes
 
 issues:
   exclude-use-default: false

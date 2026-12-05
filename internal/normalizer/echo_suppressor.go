@@ -240,9 +240,29 @@ func (s *EchoSuppressor) Clear() {
 
 func canonicalPath(p string) string {
 	clean := filepath.Clean(p)
-	realPath, err := filepath.EvalSymlinks(clean)
-	if err == nil {
+	if realPath, err := filepath.EvalSymlinks(clean); err == nil {
 		return realPath
 	}
-	return clean
+
+	// Quando o alvo ainda não existe ou acabou de ser removido (comum em eventos
+	// de deleção ou em testes com caminhos curtos 8.3 no Windows, ex.: RUNNER~1),
+	// resolve o ancestral existente mais profundo e recompõe o sufixo.
+	var tail []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if realParent, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, realParent)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
+		}
+	}
 }
