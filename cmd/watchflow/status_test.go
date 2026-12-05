@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,6 +84,52 @@ func (m *cliMockHandler) Resume(ctx context.Context, watcherName string) (*ipc.A
 
 func (m *cliMockHandler) Stop(ctx context.Context) (*ipc.ActionResponse, error) {
 	return &ipc.ActionResponse{Success: true, Message: "desligamento iniciado"}, nil
+}
+
+// adminCalls registra as chamadas de administração da fila que chegaram ao
+// mock, para os testes conferirem prévia, confirmação e execução.
+var (
+	adminCallsMu sync.Mutex
+	adminCalls   []string
+)
+
+func recordAdminCall(format string, a ...any) {
+	adminCallsMu.Lock()
+	defer adminCallsMu.Unlock()
+	adminCalls = append(adminCalls, fmt.Sprintf(format, a...))
+}
+
+func takeAdminCalls() []string {
+	adminCallsMu.Lock()
+	defer adminCallsMu.Unlock()
+	c := adminCalls
+	adminCalls = nil
+	return c
+}
+
+// O mock simula uma fila com um job BLOCKED e um RUNNING.
+func (m *cliMockHandler) DiscardJobs(_ context.Context, req ipc.JobsActionRequest) (*ipc.JobsActionResponse, error) {
+	recordAdminCall("discard dry=%v ids=%v status=%s", req.DryRun, req.IDs, req.Status)
+	res := &ipc.JobsActionResponse{DryRun: req.DryRun}
+	if req.Status == "BLOCKED" || len(req.IDs) > 0 {
+		res.Affected = []ipc.JobDTO{{ID: "job_blocked", WatcherID: "obsidian-vault", Status: "BLOCKED", LastError: "conflito de merge detectado"}}
+		res.Skipped = []ipc.SkippedJobDTO{{ID: "job_running", Status: "RUNNING", Reason: "só jobs BLOCKED ou PENDING podem ser descartados"}}
+	}
+	res.Message = fmt.Sprintf("%d job(s) descartados", len(res.Affected))
+	return res, nil
+}
+
+func (m *cliMockHandler) RetryJobs(_ context.Context, req ipc.JobsActionRequest) (*ipc.JobsActionResponse, error) {
+	recordAdminCall("retry dry=%v ids=%v status=%s", req.DryRun, req.IDs, req.Status)
+	return &ipc.JobsActionResponse{DryRun: req.DryRun, Message: "0 job(s)"}, nil
+}
+
+func (m *cliMockHandler) PruneJobs(_ context.Context, req ipc.PruneRequest) (*ipc.PruneResponse, error) {
+	recordAdminCall("prune dry=%v age=%d", req.DryRun, req.OlderThanSeconds)
+	if req.DryRun {
+		return &ipc.PruneResponse{DryRun: true, Jobs: 10, Runs: 12, Message: "seriam removidos 10 job(s)"}, nil
+	}
+	return &ipc.PruneResponse{Jobs: 10, Runs: 12, BytesBefore: 11_735_040, BytesAfter: 3_000_000, Message: "removidos 10 job(s)"}, nil
 }
 
 func setupMockIPCServer(t *testing.T) string {

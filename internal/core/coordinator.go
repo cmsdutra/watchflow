@@ -1249,25 +1249,29 @@ func (c *Coordinator) Jobs(_ context.Context, watcherName string, limit int) (*i
 
 	dtos := make([]ipc.JobDTO, 0, len(jobs))
 	for _, j := range jobs {
-		dto := ipc.JobDTO{
-			ID:           j.ID,
-			WatcherID:    j.WatcherID,
-			PipelineName: j.PipelineName,
-			Status:       string(j.Status),
-			Files:        len(j.PayloadFiles),
-			RetryCount:   j.RetryCount,
-			MaxRetries:   j.MaxRetries,
-			LastError:    j.LastError,
-			UpdatedAt:    formatTime(j.UpdatedAt),
-		}
-		// Só faz sentido exibir o agendamento de um job que ainda vai rodar.
-		if j.Status == queue.StatusPending {
-			dto.ScheduledFor = formatTime(j.ScheduledFor)
-		}
-		dtos = append(dtos, dto)
+		dtos = append(dtos, jobToDTO(j))
 	}
 
 	return &ipc.JobsResponse{Jobs: dtos}, nil
+}
+
+func jobToDTO(j *queue.Job) ipc.JobDTO {
+	dto := ipc.JobDTO{
+		ID:           j.ID,
+		WatcherID:    j.WatcherID,
+		PipelineName: j.PipelineName,
+		Status:       string(j.Status),
+		Files:        len(j.PayloadFiles),
+		RetryCount:   j.RetryCount,
+		MaxRetries:   j.MaxRetries,
+		LastError:    j.LastError,
+		UpdatedAt:    formatTime(j.UpdatedAt),
+	}
+	// Só faz sentido exibir o agendamento de um job que ainda vai rodar.
+	if j.Status == queue.StatusPending {
+		dto.ScheduledFor = formatTime(j.ScheduledFor)
+	}
+	return dto
 }
 
 // Runs responde à consulta do histórico de auditoria de execuções.

@@ -2,6 +2,7 @@ package ipc_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -85,6 +86,56 @@ func (m *mockHandler) Stop(ctx context.Context) (*ipc.ActionResponse, error) {
 		return m.stopFunc(ctx)
 	}
 	return &ipc.ActionResponse{Success: true, Message: "desligando"}, nil
+}
+
+func (m *mockHandler) DiscardJobs(_ context.Context, req ipc.JobsActionRequest) (*ipc.JobsActionResponse, error) {
+	var affected []ipc.JobDTO
+	for _, id := range req.IDs {
+		affected = append(affected, ipc.JobDTO{ID: id, Status: "BLOCKED"})
+	}
+	return &ipc.JobsActionResponse{DryRun: req.DryRun, Affected: affected, Message: "descartados"}, nil
+}
+
+func (m *mockHandler) RetryJobs(_ context.Context, req ipc.JobsActionRequest) (*ipc.JobsActionResponse, error) {
+	return &ipc.JobsActionResponse{DryRun: req.DryRun, Message: "devolvidos"}, nil
+}
+
+func (m *mockHandler) PruneJobs(_ context.Context, req ipc.PruneRequest) (*ipc.PruneResponse, error) {
+	return &ipc.PruneResponse{DryRun: req.DryRun, Jobs: req.OlderThanSeconds, Message: "ok"}, nil
+}
+
+// Issue #5: os métodos de administração da fila atravessam o socket com os
+// parâmetros intactos, e JSON malformado é recusado em vez de virar seletor vazio.
+func TestIPC_JobsAdminRoundTrip(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "admin.sock")
+	srv := ipc.NewServer(sockPath, &mockHandler{})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		_ = srv.Close()
+	})
+	go func() { _ = srv.Start(ctx) }()
+
+	client := ipc.NewClient(sockPath)
+	for i := 0; i < 50 && !client.IsDaemonRunning(); i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	d, err := client.DiscardJobs(ctx, ipc.JobsActionRequest{IDs: []string{"a", "b"}, DryRun: true})
+	if err != nil || !d.DryRun || len(d.Affected) != 2 || d.Affected[1].ID != "b" {
+		t.Fatalf("discard: %+v, %v", d, err)
+	}
+	if r, err := client.RetryJobs(ctx, ipc.JobsActionRequest{Status: "FAILED"}); err != nil || r.Message != "devolvidos" {
+		t.Fatalf("retry: %+v, %v", r, err)
+	}
+	if p, err := client.PruneJobs(ctx, ipc.PruneRequest{OlderThanSeconds: 3600}); err != nil || p.Jobs != 3600 {
+		t.Fatalf("prune: %+v, %v", p, err)
+	}
+
+	var out json.RawMessage
+	if err := client.Call(ctx, "jobs.discard", json.RawMessage(`"não é objeto"`), &out); err == nil {
+		t.Error("parâmetros malformados deveriam ser recusados")
+	}
 }
 
 func TestIPC_RoundTrip(t *testing.T) {

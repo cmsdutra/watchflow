@@ -93,6 +93,54 @@ type JobDTO struct {
 	UpdatedAt    string `json:"updated_at,omitempty"`
 }
 
+// JobsActionRequest seleciona jobs para descarte ou nova tentativa. IDs e
+// Status se combinam (E); ao menos um dos dois é obrigatório.
+type JobsActionRequest struct {
+	IDs         []string `json:"ids,omitempty"`
+	Status      string   `json:"status,omitempty"`
+	WatcherName string   `json:"watcher_name,omitempty"`
+	// Reason vai para o last_error do job descartado.
+	Reason string `json:"reason,omitempty"`
+	// DryRun lista o que seria afetado sem alterar nada.
+	DryRun bool `json:"dry_run,omitempty"`
+}
+
+// JobsActionResponse relata o efeito de um descarte ou nova tentativa.
+type JobsActionResponse struct {
+	DryRun bool `json:"dry_run,omitempty"`
+	// Affected são os jobs alterados (ou que seriam, em DryRun).
+	Affected []JobDTO `json:"affected"`
+	// Skipped são os jobs selecionados que o estado atual não permite alterar.
+	Skipped []SkippedJobDTO `json:"skipped,omitempty"`
+	// NotFound são IDs pedidos que não existem na fila.
+	NotFound []string `json:"not_found,omitempty"`
+	Message  string   `json:"message"`
+}
+
+// SkippedJobDTO é um job selecionado que ficou de fora, e o porquê.
+type SkippedJobDTO struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
+// PruneRequest pede a remoção do histórico terminal mais antigo que OlderThan.
+type PruneRequest struct {
+	OlderThanSeconds int64 `json:"older_than_seconds"`
+	DryRun           bool  `json:"dry_run,omitempty"`
+}
+
+// PruneResponse relata o que o prune removeu (ou removeria) e o efeito da
+// compactação no tamanho do banco.
+type PruneResponse struct {
+	DryRun      bool   `json:"dry_run,omitempty"`
+	Jobs        int64  `json:"jobs"`
+	Runs        int64  `json:"runs"`
+	BytesBefore int64  `json:"bytes_before,omitempty"`
+	BytesAfter  int64  `json:"bytes_after,omitempty"`
+	Message     string `json:"message"`
+}
+
 // RunsResponse devolve o histórico de auditoria de execuções.
 type RunsResponse struct {
 	Runs []RunDTO `json:"runs"`

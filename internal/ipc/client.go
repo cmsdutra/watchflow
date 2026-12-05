@@ -195,6 +195,34 @@ func (c *Client) Resume(ctx context.Context, watcherName string) (*ActionRespons
 	return &resp, nil
 }
 
+// DiscardJobs descarta (marca como FAILED) os jobs selecionados que estão
+// BLOCKED ou PENDING.
+func (c *Client) DiscardJobs(ctx context.Context, req JobsActionRequest) (*JobsActionResponse, error) {
+	var resp JobsActionResponse
+	if err := c.Call(ctx, "jobs.discard", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// RetryJobs devolve para a fila os jobs selecionados que estão BLOCKED ou FAILED.
+func (c *Client) RetryJobs(ctx context.Context, req JobsActionRequest) (*JobsActionResponse, error) {
+	var resp JobsActionResponse
+	if err := c.Call(ctx, "jobs.retry", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// PruneJobs remove o histórico terminal antigo e compacta o banco.
+func (c *Client) PruneJobs(ctx context.Context, req PruneRequest) (*PruneResponse, error) {
+	var resp PruneResponse
+	if err := c.Call(ctx, "jobs.prune", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 // Stop solicita o desligamento ordenado (graceful shutdown) do daemon.
 func (c *Client) Stop(ctx context.Context) (*ActionResponse, error) {
 	var resp ActionResponse

@@ -514,6 +514,36 @@ watchflow logs -f   # acompanha os eventos em tempo real
 
 Todos aceitam `--json`, caso você queira usar em scripts.
 
+### Limpar a fila
+
+Um job que ficou `BLOCKED` por um conflito continua na fila mesmo depois que
+você resolve o conflito e roda `watchflow resume`, porque o `resume` enfileira
+uma sincronização nova em vez de reaproveitar o job antigo. Para tirá-lo de lá:
+
+```bash
+watchflow jobs discard --status BLOCKED --dry-run   # só mostra o que sairia
+watchflow jobs discard --status BLOCKED             # descarta, depois de confirmar
+watchflow jobs retry <id>                           # ou devolve um job para a fila
+```
+
+Descartar não apaga nada. O job vira `FAILED`, com o motivo original e o do
+descarte registrados, e sai do contador de bloqueados do `status` na hora. Só
+jobs `BLOCKED` ou `PENDING` podem ser descartados, e só `BLOCKED` ou `FAILED`
+podem voltar para a fila. Um job em execução nunca é alterado. Os comandos
+mostram o que vai mudar e pedem confirmação. Num script, sem terminal para
+responder, eles recusam a operação a menos que você passe `--yes`.
+
+O histórico antigo sai sozinho depois de 7 dias, mas o SQLite não devolve o
+espaço ao disco. Para encolher o `state.db`:
+
+```bash
+watchflow jobs prune --older-than 7d
+```
+
+O comando remove os jobs concluídos ou falhos e as execuções mais antigas que a
+idade pedida, e depois compacta o banco. A idade mínima é 1 hora. Jobs
+pendentes, em execução ou bloqueados nunca são removidos.
+
 ### Painel interativo
 
 ```bash

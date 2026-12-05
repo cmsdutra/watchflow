@@ -31,6 +31,9 @@ type Handler interface {
 	Pause(ctx context.Context, watcherName string) (*ActionResponse, error)
 	Resume(ctx context.Context, watcherName string) (*ActionResponse, error)
 	Stop(ctx context.Context) (*ActionResponse, error)
+	DiscardJobs(ctx context.Context, req JobsActionRequest) (*JobsActionResponse, error)
+	RetryJobs(ctx context.Context, req JobsActionRequest) (*JobsActionResponse, error)
+	PruneJobs(ctx context.Context, req PruneRequest) (*PruneResponse, error)
 }
 
 // Server gerencia o Unix Domain Socket e o despacho de requisições JSON-RPC do daemon.
@@ -299,6 +302,44 @@ func (s *Server) dispatch(ctx context.Context, req Request) Response {
 
 	case "stop":
 		res, err := s.handler.Stop(ctx)
+		if err != nil {
+			resp.Error = &RPCError{Code: -32000, Message: err.Error()}
+			return resp
+		}
+		data, _ := json.Marshal(res)
+		resp.Result = data
+
+	case "jobs.discard", "jobs.retry":
+		// Parâmetros malformados aqui não podem virar seletor vazio: seriam
+		// recusados adiante, mas a mensagem certa é a do JSON inválido.
+		var p JobsActionRequest
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			resp.Error = &RPCError{Code: -32602, Message: fmt.Sprintf("parâmetros inválidos: %v", err)}
+			return resp
+		}
+		var (
+			res *JobsActionResponse
+			err error
+		)
+		if req.Method == "jobs.discard" {
+			res, err = s.handler.DiscardJobs(ctx, p)
+		} else {
+			res, err = s.handler.RetryJobs(ctx, p)
+		}
+		if err != nil {
+			resp.Error = &RPCError{Code: -32000, Message: err.Error()}
+			return resp
+		}
+		data, _ := json.Marshal(res)
+		resp.Result = data
+
+	case "jobs.prune":
+		var p PruneRequest
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			resp.Error = &RPCError{Code: -32602, Message: fmt.Sprintf("parâmetros inválidos: %v", err)}
+			return resp
+		}
+		res, err := s.handler.PruneJobs(ctx, p)
 		if err != nil {
 			resp.Error = &RPCError{Code: -32000, Message: err.Error()}
 			return resp

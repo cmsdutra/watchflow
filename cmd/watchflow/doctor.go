@@ -383,6 +383,9 @@ func checkStateDirectory(stateDir string) []CheckResult {
 		}
 
 		res = append(res, checkWALSize(dbPath))
+		if r, ok := checkStaleBlockedJobs(dbPath); ok {
+			res = append(res, r)
+		}
 	} else {
 		res = append(res, CheckResult{
 			Category: "Armazenamento",
@@ -813,6 +816,41 @@ func checkIPCSocket(sockPath string) CheckResult {
 		Status:   StatusInfo,
 		Message:  fmt.Sprintf("daemon não está em execução (socket '%s' livre para inicialização)", cleanPath),
 	}
+}
+
+// staleBlockedAge é a idade a partir da qual um job BLOCKED provavelmente já
+// perdeu o sentido: o conflito que o bloqueou foi resolvido e o 'resume'
+// enfileirou uma ressincronização nova, mas o job antigo fica para sempre.
+const staleBlockedAge = 3 * 24 * time.Hour
+
+// checkStaleBlockedJobs avisa sobre jobs BLOCKED antigos (issue #5). Antes,
+// eles só apareciam como um contador em 'status', sem dizer que podiam ser
+// descartados nem como. Devolve ok=false quando não há o que relatar.
+func checkStaleBlockedJobs(dbPath string) (CheckResult, bool) {
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
+	if err != nil {
+		return CheckResult{}, false
+	}
+	defer func() { _ = db.Close() }()
+
+	var (
+		n      int
+		oldest sql.NullString
+	)
+	cutoff := fmt.Sprintf("-%d seconds", int64(staleBlockedAge.Seconds()))
+	err = db.QueryRow(`SELECT COUNT(*), MIN(updated_at) FROM jobs
+		WHERE status = 'BLOCKED' AND updated_at < datetime('now', ?);`, cutoff).Scan(&n, &oldest)
+	if err != nil || n == 0 {
+		return CheckResult{}, false
+	}
+	return CheckResult{
+		Category: "Armazenamento",
+		Name:     "Jobs bloqueados",
+		Status:   StatusWarn,
+		Message: fmt.Sprintf("%d job(s) BLOCKED há mais de %d dias (o mais antigo desde %s UTC); se o conflito já foi resolvido, eles só inflam o contador do 'status'",
+			n, int(staleBlockedAge.Hours()/24), oldest.String),
+		Remediation: "Confira com 'watchflow jobs discard --status BLOCKED --dry-run' e descarte com 'watchflow jobs discard --status BLOCKED'.",
+	}, true
 }
 
 // checkSyncHealth pergunta ao daemon como foi o último sync de cada watcher.

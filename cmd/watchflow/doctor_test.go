@@ -391,3 +391,40 @@ func TestDoctor_EvaluateSyncHealth(t *testing.T) {
 		t.Errorf("sync parcial deveria gerar WARN com o motivo: %+v", partial)
 	}
 }
+
+// Issue #5: BLOCKED antigo vira aviso com o comando para descartar; recente não.
+func TestDoctor_StaleBlockedJobs(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+	CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, updated_at DATETIME);
+	INSERT INTO jobs VALUES ('recente', 'BLOCKED', datetime('now', '-1 day'));`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := checkStaleBlockedJobs(dbPath); ok {
+		t.Error("job BLOCKED de 1 dia não deveria gerar aviso")
+	}
+
+	if _, err := db.Exec(`
+	INSERT INTO jobs VALUES ('velho1', 'BLOCKED', datetime('now', '-50 days'));
+	INSERT INTO jobs VALUES ('velho2', 'BLOCKED', datetime('now', '-10 days'));
+	INSERT INTO jobs VALUES ('falho', 'FAILED', datetime('now', '-50 days'));`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	r, ok := checkStaleBlockedJobs(dbPath)
+	if !ok || r.Status != StatusWarn {
+		t.Fatalf("esperava aviso, obteve %+v", r)
+	}
+	if !strings.Contains(r.Message, "2 job(s) BLOCKED") {
+		t.Errorf("deveria contar só os BLOCKED antigos: %s", r.Message)
+	}
+	if !strings.Contains(r.Remediation, "watchflow jobs discard --status BLOCKED") {
+		t.Errorf("deveria indicar o comando: %s", r.Remediation)
+	}
+}
