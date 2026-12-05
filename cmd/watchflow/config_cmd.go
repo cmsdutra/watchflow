@@ -12,6 +12,7 @@ import (
 	// Popula providers.DefaultRegistry para que 'config validate' consiga
 	// verificar os nomes de action declarados no YAML.
 	_ "github.com/watchflow/watchflow/internal/providers/git"
+	_ "github.com/watchflow/watchflow/internal/providers/mirror"
 )
 
 var configCmd = &cobra.Command{

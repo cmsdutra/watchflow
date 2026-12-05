@@ -116,3 +116,21 @@ pipelines:
       - action: "git.push"
         params:
           remote: "origin"
+
+      # Step opcional: espelhamento seletivo bidirecional de 3 vias para uma pasta
+      # irmã (ex.: ~/Chaos_lite contendo apenas notas .md e scripts para mobile).
+      # Mantém um manifesto de hashes (.watchflow-mirror.json) no destino para
+      # detectar deleções e conflitos sem sobrescrever nada (CONFLICT_HALTED).
+      # - action: "mirror.sync"
+      #   params:
+      #     target: "~/Chaos_lite"
+      #     direction: "bidirectional"          # bidirectional (padrão), push, pull
+      #     include:
+      #       - "**/*.md"
+      #       - "999_Sistema/scripts/**"
+      #     exclude:
+      #       - ".obsidian/**"
+      #       - ".venv/**"
+      #     delete: true
+      #     prune_empty_dirs: true
+      #     state_file: ".watchflow-mirror.json"
