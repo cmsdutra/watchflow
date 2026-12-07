@@ -2,13 +2,25 @@
 
 Todas as mudanças notáveis do **WatchFlow** são documentadas neste arquivo.
 
-O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com entradas agrupadas por data enquanto o projeto não possui releases numeradas.
+O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/) (`vMAIOR.MENOR.CORREÇÃO`). Na série `0.x`, funcionalidades novas e mudanças incompatíveis sobem o MENOR; correções sobem a CORREÇÃO; mudanças só de documentação não geram versão.
 
 ---
 
 ## [Não lançado]
 
-### 2026-12-05
+---
+
+## [0.3.1] - 2026-12-07
+
+#### Corrigido
+- **Versão:** o build (`Makefile` e `scripts/install.ps1`) remove o `v` das tags, evitando `WatchFlow vv0.3.1` em `watchflow version`.
+
+#### Documentação
+- `CHANGELOG.md` do repositório, com as versões anteriores reconstituídas a partir do histórico.
+
+---
+
+## [0.3.0] - 2026-12-05
 
 #### Adicionado
 - **Provedor `mirror.sync` (espelhamento seletivo bidirecional):** novo backend nativo em Go (`internal/providers/mirror`) para sincronização de 3 vias (`bidirectional`, `push`, `pull`) entre a pasta vigiada e um diretório `target`, com filtros glob `include`/`exclude`, manifesto determinístico de hashes SHA-256 (`.watchflow-mirror.json`), poda de diretórios vazios, proteção anti-sobrescrita em conflitos (`CONFLICT_HALTED`) e opção `only_on_local_changes` para pular execuções vindas de `pull_interval` (#10).
@@ -24,14 +36,14 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com
 
 ---
 
-### 2026-11-10
+## [0.2.2] - 2026-11-10
 
 #### Corrigido
 - **Windows:** eliminado deadlock entre `pause` e `fsnotify` que congelava `watchflow status` e `watchflow sync`.
 
 ---
 
-### 2026-09-15 a 2026-09-17
+## [0.2.1] - 2026-09-17
 
 #### Corrigido
 - **Windows:** `pause` passa a liberar os handles de monitoramento das pastas vigiadas, permitindo mover/renomear pastas sem violação de compartilhamento.
@@ -40,9 +52,10 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com
 
 ---
 
-### 2026-09-09
+## [0.2.0] - 2026-09-09
 
 #### Adicionado
+- **Edição do config pela CLI:** `watchflow config add-watcher` e `watchflow config remove-watcher` incluem e removem pastas vigiadas no `config.yaml`.
 - **Suporte a Windows (10 1803+ / 11):** compatibilização completa da CLI, daemon, instalador (`scripts/install.ps1`), desinstalador (`scripts/uninstall.ps1`) e supervisão periódica no Agendador de Tarefas com executável GUI (`watchfloww.exe`).
 
 #### Corrigido
@@ -50,7 +63,7 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com
 
 ---
 
-### 2026-09-04 a 2026-09-05
+## [0.1.0] - 2026-09-05
 
 #### Adicionado
 - **Consulta periódica (`pull_interval`):** sincronização bidirecional automática mesmo sem alterações locais.
@@ -63,3 +76,11 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com
 
 #### Corrigido
 - Retenção e truncamento do WAL do SQLite no encerramento gracioso, contenção entre workers, tratamento de disputa de ref remoto como falha transitória e proteção contra perda de arquivos criados em subdiretórios recém-criados.
+
+[Não lançado]: https://github.com/cmsdutra/watchflow/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/cmsdutra/watchflow/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/cmsdutra/watchflow/compare/v0.2.2...v0.3.0
+[0.2.2]: https://github.com/cmsdutra/watchflow/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/cmsdutra/watchflow/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/cmsdutra/watchflow/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/cmsdutra/watchflow/releases/tag/v0.1.0

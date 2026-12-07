@@ -144,6 +144,8 @@ if (-not $NoBuild) {
     # sed) que não existem no PowerShell. As flags são as mesmas.
     $version = (git -C $RepoRoot describe --tags --always --dirty 2>$null)
     if (-not $version) { $version = '0.1.0-dev' }
+    # Tags seguem vMAIOR.MENOR.CORREÇÃO; o "v" sai aqui porque o comando version já o imprime.
+    $version = $version -replace '^v'
     $commit = (git -C $RepoRoot rev-parse --short HEAD 2>$null)
     if (-not $commit) { $commit = 'none' }
     $date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
