@@ -8,6 +8,10 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+---
+
+## [0.5.1] - 2026-12-08
+
 #### Corrigido
 - **`watchflow reload` omitia pipelines alterados (#12):** mudar só a definição de um pipeline (por exemplo, o `include` de um `mirror.sync`) era aplicado, mas a mensagem dizia `0 atualizado(s)`. A resposta agora lista os pipelines adicionados, removidos e alterados, indica se as notificações mudaram e diz "nenhuma alteração" quando nada mudou. A CLI mostra os pipelines (`~ pipeline nome`), e o log estruturado `configuração recarregada` ganha os mesmos campos.
 
@@ -103,7 +107,8 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 #### Corrigido
 - Retenção e truncamento do WAL do SQLite no encerramento gracioso, contenção entre workers, tratamento de disputa de ref remoto como falha transitória e proteção contra perda de arquivos criados em subdiretórios recém-criados.
 
-[Não lançado]: https://github.com/cmsdutra/watchflow/compare/v0.5.0...HEAD
+[Não lançado]: https://github.com/cmsdutra/watchflow/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/cmsdutra/watchflow/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/cmsdutra/watchflow/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/cmsdutra/watchflow/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/cmsdutra/watchflow/compare/v0.3.0...v0.3.1
