@@ -8,6 +8,10 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+---
+
+## [0.5.0] - 2026-12-08
+
 #### Adicionado
 - **Edição no modo Configuração da TUI** (`watchflow tui` → `c`, ou `watchflow config edit`): daemon, notificações e watchers agora são editáveis. Texto, duração e número abrem uma caixa de texto validada enquanto se digita; booleanos alternam com `Espaço`; campos de escolha percorrem as opções com `←/→`; `x` volta o campo ao padrão; os pipelines de um watcher são marcados numa lista. Watchers podem ser criados (`n`, com os mesmos padrões de `config add-watcher`) e removidos (`d`, com confirmação). `u` desfaz. A validação do daemon e os avisos do lint são refeitos a cada alteração.
 - **Salvar com conferência** (`w`): o rascunho é validado com as regras do daemon e, se houver erro, o cursor vai ao campo. Se o arquivo mudou no disco desde a abertura, a tela oferece reler ou sobrescrever. As diferenças aparecem para confirmação, o arquivo anterior fica em `config.yaml.bak` (com as mesmas permissões) e, se o daemon estiver no ar, a configuração é recarregada, com o resumo dos watchers afetados e o aviso de reiniciar quando a seção `daemon` mudou. Sair com alterações não salvas pede confirmação.
@@ -96,7 +100,8 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 #### Corrigido
 - Retenção e truncamento do WAL do SQLite no encerramento gracioso, contenção entre workers, tratamento de disputa de ref remoto como falha transitória e proteção contra perda de arquivos criados em subdiretórios recém-criados.
 
-[Não lançado]: https://github.com/cmsdutra/watchflow/compare/v0.4.0...HEAD
+[Não lançado]: https://github.com/cmsdutra/watchflow/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/cmsdutra/watchflow/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/cmsdutra/watchflow/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/cmsdutra/watchflow/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/cmsdutra/watchflow/compare/v0.2.2...v0.3.0
