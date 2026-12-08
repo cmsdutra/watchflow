@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -297,5 +298,41 @@ func TestRemoveWatcherFromFileUnknownName(t *testing.T) {
 
 	if err := RemoveWatcherFromFile(cfgPath, "nao-existe"); err == nil {
 		t.Fatal("esperava erro ao remover watcher inexistente")
+	}
+}
+
+func TestSaveConfigFileWritesBackupAndValidates(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	original := []byte("version: 1\nwatchers:\n  - name: a\n    path: \"" + yamlPath(dir) + "\"\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := SaveConfigFile(path, []byte("version: 2\n")); err == nil {
+		t.Fatal("esperava recusa de configuração inválida")
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(original) {
+		t.Fatal("arquivo não deveria mudar quando a validação falha")
+	}
+
+	updated := []byte(strings.Replace(string(original), "name: a", "name: b", 1))
+	backup, err := SaveConfigFile(path, updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backup != path+BackupSuffix {
+		t.Errorf("backup = %q", backup)
+	}
+	if got, _ := os.ReadFile(backup); string(got) != string(original) {
+		t.Errorf("backup com conteúdo errado:\n%s", got)
+	}
+	if got, _ := os.ReadFile(path); string(got) != string(updated) {
+		t.Errorf("arquivo não atualizado:\n%s", got)
+	}
+	for _, p := range []string{path, backup} {
+		if info, _ := os.Stat(p); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: permissões não preservadas: %v", p, info.Mode().Perm())
+		}
 	}
 }

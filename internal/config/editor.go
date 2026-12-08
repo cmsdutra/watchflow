@@ -187,6 +187,13 @@ func mappingValue(mapping *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
+// NewWatcherNode monta o nó YAML de um watcher novo, com os padrões de
+// debounce, max_wait e pull_interval escritos explicitamente (como faz
+// 'config add-watcher'). Sem pipelines informados, grava 'default'.
+func NewWatcherNode(w WatcherConfig) *yaml.Node {
+	return watcherToNode(w)
+}
+
 func watcherToNode(w WatcherConfig) *yaml.Node {
 	debounce := w.Debounce
 	if debounce == "" {
@@ -263,6 +270,41 @@ func encodeNode(root *yaml.Node) ([]byte, error) {
 		return nil, fmt.Errorf("falha ao finalizar serialização da configuração: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// BackupSuffix é a extensão da cópia de segurança gravada por SaveConfigFile.
+const BackupSuffix = ".bak"
+
+// SaveConfigFile grava data como o novo arquivo de configuração em filePath.
+// Antes, valida o conteúdo com as regras do daemon e copia o arquivo atual
+// para filePath+BackupSuffix. A gravação é atômica. Devolve o caminho da
+// cópia de segurança ("" se não havia arquivo anterior).
+func SaveConfigFile(filePath string, data []byte) (string, error) {
+	expanded := ExpandPath(filePath)
+
+	if _, err := LoadBytes(data, true); err != nil {
+		return "", fmt.Errorf("a configuração seria inválida: %w", err)
+	}
+
+	backup := ""
+	if current, err := os.ReadFile(expanded); err == nil {
+		backup = expanded + BackupSuffix
+		if err := atomicWriteFile(backup, current); err != nil {
+			return "", fmt.Errorf("falha ao gravar cópia de segurança: %w", err)
+		}
+		// A cópia herda as permissões do original: o arquivo pode conter a
+		// URL de um webhook, e um .bak legível por todos vazaria o segredo.
+		if info, err := os.Stat(expanded); err == nil {
+			_ = os.Chmod(backup, info.Mode().Perm())
+		}
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("falha ao ler configuração atual: %w", err)
+	}
+
+	if err := atomicWriteFile(expanded, data); err != nil {
+		return "", err
+	}
+	return backup, nil
 }
 
 // atomicWriteFile grava data em path por meio de um arquivo temporário no
