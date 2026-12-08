@@ -8,6 +8,13 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+---
+
+## [0.6.1] - 2026-12-08
+
+#### Alterado
+- Desenvolvimento: o `make lint` e o CI usam o golangci-lint v2 (versão fixada em `GOLANGCI_LINT_VERSION` no `Makefile`); o `make lint` avisa quando a versão instalada é outra.
+
 #### Corrigido
 - **Gravar a configuração não reformata mais o arquivo:** `config add-watcher`, `config remove-watcher` e o modo Configuração da TUI alteram só as linhas editadas. Linhas em branco, o alinhamento dos comentários à direita e as quebras de linha (LF ou CRLF) ficam como estavam. Se a edição não puder ser aplicada linha a linha com segurança, o arquivo é regravado pelo encoder, como antes, e a TUI avisa. O diff da TUI agora mostra exatamente o que muda no disco.
 
@@ -121,7 +128,8 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 #### Corrigido
 - Retenção e truncamento do WAL do SQLite no encerramento gracioso, contenção entre workers, tratamento de disputa de ref remoto como falha transitória e proteção contra perda de arquivos criados em subdiretórios recém-criados.
 
-[Não lançado]: https://github.com/cmsdutra/watchflow/compare/v0.6.0...HEAD
+[Não lançado]: https://github.com/cmsdutra/watchflow/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/cmsdutra/watchflow/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/cmsdutra/watchflow/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/cmsdutra/watchflow/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/cmsdutra/watchflow/compare/v0.4.0...v0.5.0
