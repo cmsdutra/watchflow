@@ -53,6 +53,10 @@ func (m Model) View() string {
 			"[r] descartar o rascunho e reler   [o] sobrescrever mesmo assim   [n] voltar", formWidth, bodyHeight)
 	case modeDiff:
 		right = m.renderDiff(formWidth, bodyHeight)
+	case modeList:
+		right = m.renderList(formWidth, bodyHeight)
+	case modePicker:
+		right = m.renderPicker(formWidth, bodyHeight)
 	default:
 		right = m.renderForm(formWidth, bodyHeight)
 	}
@@ -107,12 +111,24 @@ func (m Model) renderForm(width, height int) string {
 	if len(m.nav) == 0 {
 		return ""
 	}
-	if m.mode == modeInput && m.inputPurpose != inputField {
-		return m.renderNewWatcher(width, height)
+	if m.mode == modeInput {
+		switch m.inputPurpose {
+		case inputNewWatcherName, inputNewWatcherPath:
+			return m.renderNewWatcher(width, height)
+		case inputNewPipelineName:
+			return m.renderNewPipeline(width, height)
+		case inputListAdd, inputListEdit:
+			return m.renderList(width, height)
+		}
 	}
 
 	it := m.nav[m.navIdx]
-	lines := []string{headerStyle.Render(it.title()), ""}
+	title := it.title()
+	if m.stepView != nil {
+		idx, _ := m.stepView[3].(int)
+		title += fmt.Sprintf(" › passo %d", idx+1)
+	}
+	lines := []string{headerStyle.Render(title), ""}
 
 	labelW := 0
 	for _, r := range m.rows {
@@ -131,7 +147,6 @@ func (m Model) renderForm(width, height int) string {
 		prefix := marker + pad(truncate(r.label, labelW), labelW) + "  "
 
 		if editing {
-			m.input.Width = maxInt(width-lipgloss.Width(prefix)-2, 10)
 			formLines = append(formLines, prefix+m.input.View())
 			continue
 		}
@@ -180,7 +195,6 @@ func (m Model) renderForm(width, height int) string {
 // renderNewWatcher mostra as duas perguntas da criação de um watcher.
 func (m Model) renderNewWatcher(width, height int) string {
 	lines := []string{headerStyle.Render("Novo watcher"), ""}
-	m.input.Width = maxInt(width-14, 10)
 	if m.inputPurpose == inputNewWatcherName {
 		lines = append(lines, "› Nome     "+m.input.View())
 	} else {
@@ -194,6 +208,84 @@ func (m Model) renderNewWatcher(width, height int) string {
 		config.DefaultPullInterval+", ignore usual de cofres). ⏎ confirma · Esc cancela.", width-2) {
 		lines = append(lines, "  "+dimStyle.Render(l))
 	}
+	return clip(lines, height)
+}
+
+func (m Model) renderNewPipeline(width, height int) string {
+	lines := []string{headerStyle.Render("Novo pipeline"), "", "› Nome     " + m.input.View(), ""}
+	if m.inputErr != "" {
+		lines = append(lines, errorStyle.Render("  ✗ "+m.inputErr))
+	}
+	for _, l := range wrap("Começa com os passos do pipeline embutido: git.check_locks, git.add, git.commit, "+
+		"git.safe_sync e git.push. ⏎ confirma · Esc cancela.", width-2) {
+		lines = append(lines, "  "+dimStyle.Render(l))
+	}
+	return clip(lines, height)
+}
+
+// renderList desenha o editor de listas, com a caixa de texto no lugar do
+// item quando um item está sendo adicionado ou editado.
+func (m Model) renderList(width, height int) string {
+	lines := []string{headerStyle.Render(m.listTitle), ""}
+	items := m.listItems()
+	editing := m.mode == modeInput
+
+	var body []string
+	if len(items) == 0 && !editing {
+		body = append(body, dimStyle.Render("  (lista vazia; a adiciona)"))
+	}
+	for i, it := range items {
+		switch {
+		case editing && m.inputPurpose == inputListEdit && i == m.listIdx:
+			body = append(body, "› "+m.input.View())
+		case !editing && i == m.listIdx:
+			body = append(body, selectStyle.Render(pad("› "+truncate(it, width-3), minInt(width-1, 60))))
+		default:
+			body = append(body, "  "+truncate(it, width-3))
+		}
+		if editing && m.inputPurpose == inputListAdd && i == m.listIdx {
+			body = append(body, "+ "+m.input.View())
+		}
+	}
+	if editing && m.inputPurpose == inputListAdd && len(items) == 0 {
+		body = append(body, "+ "+m.input.View())
+	}
+
+	var footer []string
+	if editing && m.inputErr != "" {
+		footer = append(footer, errorStyle.Render("  ✗ "+m.inputErr))
+	}
+	hint := "a adicionar · e editar · d remover · K/J mover · u desfazer · Esc fechar"
+	if editing {
+		hint = "⏎ confirma · Esc cancela"
+	}
+	footer = append(footer, "", "  "+dimStyle.Render(truncate(hint, width-2)))
+
+	cursor := m.listIdx
+	if editing && m.inputPurpose == inputListAdd {
+		cursor++
+	}
+	body = window(body, cursor, maxInt(height-len(lines)-len(footer), 1))
+	lines = append(lines, body...)
+	lines = append(lines, footer...)
+	return clip(lines, height)
+}
+
+func (m Model) renderPicker(width, height int) string {
+	lines := []string{headerStyle.Render(m.pickTitle), ""}
+	nameW := 0
+	for _, it := range m.pickItems {
+		nameW = maxInt(nameW, lipgloss.Width(it.label))
+	}
+	for i, it := range m.pickItems {
+		line := truncate(pad(it.label, nameW)+"  "+it.detail, width-3)
+		if i == m.pickIdx {
+			lines = append(lines, selectStyle.Render(pad("› "+line, width-1)))
+		} else {
+			lines = append(lines, "  "+line)
+		}
+	}
+	lines = append(lines, "", "  "+dimStyle.Render("⏎ escolhe · Esc cancela"))
 	return clip(lines, height)
 }
 
@@ -347,6 +439,10 @@ func (m Model) keyHints() string {
 				hints += " · n novo · d remover"
 			case itemWatchersHeader, itemNewWatcher:
 				hints += " · n novo watcher"
+			case itemPipeline:
+				hints += " · n novo · d remover"
+			case itemPipelinesHeader, itemNewPipeline:
+				hints += " · n novo pipeline"
 			}
 		}
 		return hints + " · w salvar · u desfazer · r reler · " + exit
@@ -354,22 +450,33 @@ func (m Model) keyHints() string {
 
 	hints := "Tab navegação · ↑↓ campo"
 	if len(m.rows) > 0 {
-		if f := m.rows[m.rowIdx].field; f != nil {
-			switch f.Kind {
+		r := m.rows[m.rowIdx]
+		switch r.kind {
+		case rowStep:
+			hints += " · ⏎ abrir · a adicionar · d remover · K/J mover"
+		case rowMirrorPair:
+			hints += " · ⏎ copiar filtros"
+		case rowPipelineName:
+			hints += " · ⏎ renomear"
+		case rowField:
+			switch r.field.Kind {
 			case config.KindBool:
 				hints += " · Espaço alterna"
 			case config.KindChoice:
 				hints += " · ←→ opção"
-			case config.KindStringList:
 			default:
 				hints += " · ⏎ editar"
 			}
-			if !f.Required {
+			if !r.field.Required {
 				hints += " · x padrão"
 			}
 		}
 	}
-	return hints + " · w salvar · u desfazer · Esc navegação"
+	back := "Esc navegação"
+	if m.stepView != nil {
+		back = "Esc voltar ao pipeline"
+	}
+	return hints + " · w salvar · u desfazer · " + back
 }
 
 func clip(lines []string, height int) string {

@@ -49,6 +49,8 @@ const (
 	modeConfirm
 	modeDiff
 	modeConflict
+	modeList
+	modePicker
 )
 
 // inputPurpose diz o que a caixa de texto está editando.
@@ -58,6 +60,10 @@ const (
 	inputField inputPurpose = iota
 	inputNewWatcherName
 	inputNewWatcherPath
+	inputNewPipelineName
+	inputPipelineRename
+	inputListAdd
+	inputListEdit
 )
 
 // navWidth é a largura fixa da coluna de navegação.
@@ -106,6 +112,27 @@ type Model struct {
 	diff       []diffLine
 	diffScroll int
 	pending    []byte
+
+	// stepView, quando não nil, é o passo aberto no formulário (drill-down
+	// a partir do pipeline).
+	stepView config.NodePath
+
+	// Editor de listas (modeList).
+	listPath  config.NodePath
+	listField *config.Field
+	listTitle string
+	listIdx   int
+
+	// Seletor de uma opção (modePicker).
+	pickTitle string
+	pickItems []pickItem
+	pickIdx   int
+	onPick    func(Model, int) (Model, tea.Cmd)
+}
+
+type pickItem struct {
+	label  string
+	detail string
 }
 
 type checkItem struct {
@@ -159,8 +186,37 @@ func (m Model) rebuild() Model {
 		}
 	}
 	m.navIdx = idx
-	m.rows = m.doc.rows(m.nav[idx])
+	if m.stepView != nil && (config.Lookup(m.doc.doc, m.stepView) == nil || !hasPrefix(m.stepView, m.nav[idx].path)) {
+		m.stepView = nil
+	}
+	if m.stepView != nil {
+		m.rows = m.doc.stepRows(m.stepView)
+	} else {
+		m.rows = m.doc.rows(m.nav[idx])
+	}
 	m.rowIdx = clamp(m.rowIdx, 0, maxInt(len(m.rows)-1, 0))
+	return m
+}
+
+// openStep mostra o formulário do passo em stepPath.
+func (m Model) openStep(stepPath config.NodePath) Model {
+	m.stepView = stepPath
+	m.rows = m.doc.stepRows(stepPath)
+	m.rowIdx = 0
+	m.focus = focusForm
+	return m
+}
+
+// closeStep volta do passo ao formulário do pipeline, com o cursor nele.
+func (m Model) closeStep() Model {
+	step := m.stepView
+	m.stepView = nil
+	m.rows = m.doc.rows(m.nav[m.navIdx])
+	for i, r := range m.rows {
+		if r.kind == rowStep && r.path.String() == step.String() {
+			m.rowIdx = i
+		}
+	}
 	return m
 }
 
@@ -169,6 +225,7 @@ func (m Model) selectItem(i int) Model {
 		return m
 	}
 	m.navIdx = i
+	m.stepView = nil
 	m.rows = m.doc.rows(m.nav[i])
 	m.rowIdx = 0
 	return m
@@ -211,6 +268,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.input.Width = m.inputWidth()
 		return m, nil
 	case reloadDoneMsg:
 		return m.handleReloadDone(msg), nil
@@ -229,6 +287,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.handleDiffKey(msg)
 		case modeConflict:
 			return m.handleConflictKey(msg)
+		case modeList:
+			return m.handleListKey(msg)
+		case modePicker:
+			return m.handlePickerKey(msg)
 		}
 		return m.handleBrowseKey(msg)
 	}
@@ -264,6 +326,9 @@ func (m Model) handleBrowseKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c", "q":
 		return m.guardDirty("Sair?", func(m Model) (Model, tea.Cmd) { return m, tea.Quit })
 	case "esc":
+		if m.stepView != nil {
+			return m.closeStep(), nil
+		}
 		if m.focus == focusForm {
 			m.focus = focusNav
 			return m, nil
@@ -315,19 +380,28 @@ func (m Model) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	it := m.nav[m.navIdx]
 	switch msg.String() {
 	case "enter", "right", "l":
-		if it.kind == itemNewWatcher {
+		switch it.kind {
+		case itemNewWatcher:
 			return m.startNewWatcher(), nil
+		case itemNewPipeline:
+			return m.startNewPipeline(), nil
 		}
 		if len(m.rows) > 0 {
 			m.focus = focusForm
 		}
 	case "n":
-		if it.kind == itemWatcher || it.kind == itemWatchersHeader || it.kind == itemNewWatcher {
+		switch it.kind {
+		case itemWatcher, itemWatchersHeader, itemNewWatcher:
 			return m.startNewWatcher(), nil
+		case itemPipeline, itemPipelinesHeader, itemNewPipeline:
+			return m.startNewPipeline(), nil
 		}
 	case "d", "delete":
-		if it.kind == itemWatcher {
+		switch it.kind {
+		case itemWatcher:
 			return m.askDeleteWatcher(it), nil
+		case itemPipeline:
+			return m.askDeletePipeline(it), nil
 		}
 	}
 	return m, nil
@@ -338,6 +412,24 @@ func (m Model) handleFormKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	r := m.rows[m.rowIdx]
+	if r.kind == rowStep || (m.nav[m.navIdx].kind == itemPipeline && m.stepView == nil) {
+		switch msg.String() {
+		case "a":
+			return m.startAddStep(r), nil
+		case "d":
+			if r.kind == rowStep && r.step >= 0 {
+				return m.askDeleteStep(r), nil
+			}
+		case "K", "shift+up":
+			if r.kind == rowStep && r.step >= 0 {
+				return m.moveStep(r, -1), nil
+			}
+		case "J", "shift+down":
+			if r.kind == rowStep && r.step >= 0 {
+				return m.moveStep(r, 1), nil
+			}
+		}
+	}
 	switch msg.String() {
 	case "enter":
 		return m.activate(r), nil
@@ -353,6 +445,9 @@ func (m Model) handleFormKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "left", "h":
 		if r.field != nil && r.field.Kind == config.KindChoice {
 			return m.cycleChoice(r, -1), nil
+		}
+		if m.stepView != nil {
+			return m.closeStep(), nil
 		}
 		m.focus = focusNav
 	case "x", "backspace", "delete":

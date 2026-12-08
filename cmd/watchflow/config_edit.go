@@ -31,11 +31,15 @@ disco desde que foi aberto, a tela avisa antes de sobrescrever.
 Atalhos:
   Tab          alterna entre navegação e formulário
   ↑ / ↓        navega
-  ⏎            edita o campo (texto, duração, número) ou abre a lista de pipelines
+  ⏎            edita o campo (texto, duração, número), abre a lista de
+               pipelines de um watcher, o editor de uma lista (ignore,
+               include, exclude) ou o formulário de um passo
   Espaço       alterna um booleano
   ← / →        percorre as opções de um campo de escolha
   x            volta o campo ao padrão
-  n / d        cria / remove um watcher (na navegação)
+  n / d        cria / remove o watcher ou pipeline selecionado (na navegação)
+  a / d        adiciona / remove um passo (no pipeline)
+  K / J        sobe / desce o passo ou o item de lista selecionado
   w            salva
   u            desfaz a última alteração
   r            relê o arquivo do disco

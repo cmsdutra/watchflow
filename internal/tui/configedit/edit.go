@@ -47,13 +47,23 @@ func (m Model) undoLast() Model {
 
 // activate inicia a edição da linha conforme o tipo do campo.
 func (m Model) activate(r row) Model {
-	if r.field == nil {
-		switch {
-		case strings.Contains(r.path.String(), ".steps"):
-			return m.fail("passos e parâmetros são editados a partir da v0.6.0")
-		case r.problem == "chave não reconhecida pelo schema":
-			return m.fail("chave fora do schema: edite direto no arquivo")
+	switch r.kind {
+	case rowStep:
+		if r.step < 0 {
+			return m.startAddStep(r)
 		}
+		return m.openStep(r.path)
+	case rowPipelineName:
+		name, _ := r.path[len(r.path)-1].(string)
+		return m.startInput(inputPipelineRename, r, name)
+	case rowMirrorPair:
+		return m.askCopyMirrorFilters(r)
+	case rowStepAction:
+		return m.fail("para trocar a ação, remova o passo (d no pipeline) e adicione outro (a)")
+	case rowUnknown:
+		return m.fail("chave fora do schema: edite direto no arquivo")
+	case rowField:
+	default:
 		return m
 	}
 
@@ -65,7 +75,7 @@ func (m Model) activate(r row) Model {
 	case config.KindPipelineRefs:
 		return m.startChecklist(r)
 	case config.KindStringList:
-		return m.fail("listas (ignore, include, exclude) ganham editor próprio na v0.6.0")
+		return m.openList(r)
 	}
 	return m.startInput(inputField, r, currentScalar(m.doc.doc, r))
 }
@@ -97,15 +107,26 @@ func (m Model) startInput(purpose inputPurpose, r row, value string) Model {
 	if r.field != nil {
 		m.input.Placeholder = r.field.Default
 	}
+	m.input.Width = m.inputWidth()
 	m.input.CursorEnd()
 	m.input.Focus()
 	return m
+}
+
+// inputWidth é a largura útil da caixa de texto. Precisa ser definida antes
+// do Update do textinput, que calcula a rolagem do texto a partir dela.
+func (m Model) inputWidth() int {
+	// navegação + separador + marcador + rótulo mais longo + folga
+	return maxInt(m.width-navWidth-3-28, 10)
 }
 
 func (m Model) handleInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
 		m.mode = modeBrowse
+		if m.inputPurpose == inputListAdd || m.inputPurpose == inputListEdit {
+			m.mode = modeList
+		}
 		m.input.Blur()
 		return m, nil
 	case "enter":
@@ -136,6 +157,21 @@ func (m Model) commitInput() Model {
 			return m
 		}
 		return m.createWatcher(m.newName, value)
+	case inputNewPipelineName:
+		if err := m.checkPipelineName(value, ""); err != nil {
+			m.inputErr = err.Error()
+			return m
+		}
+		return m.createPipeline(value)
+	case inputPipelineRename:
+		old, _ := m.inputRow.path[len(m.inputRow.path)-1].(string)
+		if err := m.checkPipelineName(value, old); err != nil {
+			m.inputErr = err.Error()
+			return m
+		}
+		return m.renamePipeline(old, value)
+	case inputListAdd, inputListEdit:
+		return m.commitListItem(value)
 	}
 
 	r := m.inputRow

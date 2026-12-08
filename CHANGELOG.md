@@ -8,6 +8,13 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+#### Adicionado
+- **Edição de pipelines no modo Configuração da TUI:** criar (`n`, com os passos Git do pipeline embutido), renomear (atualizando os watchers que o usam) e remover (`d`, recusado enquanto algum watcher o usar); editar `timeout` e `max_retries`.
+- **Passos:** adicionar (`a`, escolhendo a ação numa lista), remover (`d`) e reordenar (`K`/`J`); `⏎` abre o formulário do passo, montado a partir dos parâmetros que a ação aceita, com os padrões visíveis. Parâmetros desconhecidos aparecem como YAML.
+- **Editor de listas** para `ignore`, `include` e `exclude`: adicionar, editar, remover e mover itens, com validação do glob e recusa de repetidos.
+- **Pares de espelho:** no formulário de um passo `mirror.sync` que forma par com outro, `⏎` em "Par de espelho" copia `include` e `exclude` para a outra ponta.
+- Depois de salvar, o resumo do reload lista também pipelines e notificações alterados.
+
 #### Corrigido
 - **`watchflow reload` omitia pipelines alterados (#12):** mudar só a definição de um pipeline (por exemplo, o `include` de um `mirror.sync`) era aplicado, mas a mensagem dizia `0 atualizado(s)`. A resposta agora lista os pipelines adicionados, removidos e alterados, indica se as notificações mudaram e diz "nenhuma alteração" quando nada mudou. A CLI mostra os pipelines (`~ pipeline nome`), e o log estruturado `configuração recarregada` ganha os mesmos campos.
 

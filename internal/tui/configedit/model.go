@@ -30,6 +30,7 @@ const (
 	itemNewWatcher
 	itemPipelinesHeader
 	itemPipeline
+	itemNewPipeline
 )
 
 // navItem é uma linha da navegação à esquerda.
@@ -58,6 +59,31 @@ type row struct {
 	// field é o campo registrado que a linha mostra; nil para linhas que não
 	// são editáveis como campo (passos, chaves desconhecidas, resumos).
 	field *config.Field
+	kind  rowKind
+	// step é o índice do passo de uma linha rowStep.
+	step int
+	// partner é a outra ponta do espelho numa linha rowMirrorPair.
+	partner config.NodePath
+}
+
+// rowKind diz o que a linha representa e, portanto, o que ⏎ faz nela.
+type rowKind int
+
+const (
+	rowInfo rowKind = iota
+	rowField
+	rowPipelineName
+	rowStep
+	rowStepAction
+	rowMirrorPair
+	rowUnknown
+)
+
+// pipelineNameField descreve o nome de um pipeline, que é a chave do mapa
+// 'pipelines' e não um campo do schema.
+var pipelineNameField = config.Field{
+	Key: "nome", Label: "Nome", Kind: config.KindText, Required: true,
+	Help: "Nome do pipeline. Renomear atualiza os watchers que o usam.",
 }
 
 // document é o rascunho em edição: a árvore de nós, mais o resultado de
@@ -193,6 +219,7 @@ func (d *document) navItems() []navItem {
 	for _, name := range config.MapKeys(d.doc, config.NodePath{"pipelines"}) {
 		items = append(items, navItem{kind: itemPipeline, label: name, path: config.NodePath{"pipelines", name}, indent: true})
 	}
+	items = append(items, navItem{kind: itemNewPipeline, label: "+ novo pipeline", path: config.NodePath{"pipelines", "+"}, indent: true})
 	return items
 }
 
@@ -246,6 +273,8 @@ func (d *document) rows(it navItem) []row {
 		return d.summaryRows(it.path, "pipeline(s)")
 	case itemNewWatcher:
 		return []row{{label: "Novo watcher", value: "⏎ para criar", help: "Pede o nome e a pasta; os demais campos começam com os padrões."}}
+	case itemNewPipeline:
+		return []row{{label: "Novo pipeline", value: "⏎ para criar", help: "Pede o nome; o pipeline começa com os cinco passos Git do pipeline embutido."}}
 	}
 	return nil
 }
@@ -274,7 +303,7 @@ func (d *document) sectionRows(sec *config.Section, path config.NodePath) []row 
 }
 
 func fieldRow(f *config.Field, parent *yaml.Node, parentPath config.NodePath) row {
-	r := row{label: f.Label, help: f.Help, path: parentPath.Child(f.Key), field: f}
+	r := row{label: f.Label, help: f.Help, path: parentPath.Child(f.Key), field: f, kind: rowField}
 	n := config.Lookup(parent, config.NodePath{f.Key})
 	if n == nil {
 		if f.Default == "" {
@@ -379,22 +408,107 @@ func (d *document) missingPipelines(refs *yaml.Node) string {
 func (d *document) pipelineRows(path config.NodePath) []row {
 	node := config.Lookup(d.doc, path)
 	sec := &config.PipelineSection
-	var rows []row
+	name, _ := path[len(path)-1].(string)
+	rows := []row{{label: "Nome", value: name, path: path, field: &pipelineNameField, kind: rowPipelineName, help: pipelineNameField.Help}}
+	if used := d.watchersUsing(name); len(used) > 0 {
+		rows[0].badge = "usado por " + strings.Join(used, ", ")
+	} else {
+		rows[0].badge, rows[0].badgeWarn = "sem uso", true
+	}
 	for i := range sec.Fields {
 		rows = append(rows, fieldRow(&sec.Fields[i], node, path))
 	}
 
 	steps := config.Lookup(node, config.NodePath{"steps"})
 	if steps == nil || steps.Kind != yaml.SequenceNode || len(steps.Content) == 0 {
-		rows = append(rows, row{label: "Passos", value: "nenhum", problem: "o pipeline precisa de ao menos um passo", path: path.Child("steps")})
+		rows = append(rows, row{label: "Passos", value: "nenhum", problem: "o pipeline precisa de ao menos um passo",
+			path: path.Child("steps"), kind: rowStep, step: -1, help: "a adiciona um passo."})
 	} else {
 		for i, s := range steps.Content {
-			rows = append(rows, stepRow(i, s, path.Child("steps").Child(i)))
+			r := stepRow(i, s, path.Child("steps").Child(i))
+			r.kind, r.step = rowStep, i
+			rows = append(rows, r)
 		}
 	}
 
 	known := func(k string) bool { return k == "steps" || sec.Field(k) != nil }
 	return append(rows, unknownRows(node, path, known)...)
+}
+
+// watchersUsing lista os watchers que referenciam o pipeline name. Um watcher
+// sem 'pipelines' usa o embutido ('default').
+func (d *document) watchersUsing(name string) []string {
+	var out []string
+	seq := config.Lookup(d.doc, config.NodePath{"watchers"})
+	if seq == nil || seq.Kind != yaml.SequenceNode {
+		return nil
+	}
+	for _, w := range seq.Content {
+		refs := config.Lookup(w, config.NodePath{"pipelines"})
+		uses := refs == nil && name == config.DefaultPipelineName
+		for _, r := range seqValues(refs) {
+			if r == name {
+				uses = true
+			}
+		}
+		if uses {
+			if n := config.Lookup(w, config.NodePath{"name"}); n != nil {
+				out = append(out, n.Value)
+			}
+		}
+	}
+	return out
+}
+
+// stepRows monta o formulário de um passo: a ação, os parâmetros que ela
+// aceita (com padrões) e os que a tela não conhece.
+func (d *document) stepRows(stepPath config.NodePath) []row {
+	step := config.Lookup(d.doc, stepPath)
+	action := ""
+	if a := config.Lookup(step, config.NodePath{"action"}); a != nil {
+		action = a.Value
+	}
+	paramsPath := stepPath.Child("params")
+	params := config.Lookup(step, config.NodePath{"params"})
+
+	spec := config.LookupAction(action)
+	head := row{label: "Ação", value: action, kind: rowStepAction, path: stepPath.Child("action")}
+	if spec == nil {
+		head.problem = fmt.Sprintf("ação '%s' desconhecida", action)
+		head.help = "A tela não conhece esta ação; os parâmetros aparecem como YAML."
+		rows := []row{head}
+		for _, k := range config.MapKeys(params, nil) {
+			rows = append(rows, row{label: k, value: compactYAML(config.Lookup(params, config.NodePath{k})),
+				kind: rowUnknown, path: paramsPath.Child(k), help: "Parâmetro de ação desconhecida; edite direto no arquivo."})
+		}
+		return rows
+	}
+	head.help = spec.Summary + " Para trocar a ação, remova o passo e adicione outro."
+	rows := []row{head}
+
+	for i := range spec.Params {
+		rows = append(rows, fieldRow(&spec.Params[i], params, paramsPath))
+	}
+
+	if action == "mirror.sync" && d.cfg != nil && len(stepPath) == 4 {
+		pipeline, _ := stepPath[1].(string)
+		idx, _ := stepPath[3].(int)
+		if partner, ok := config.MirrorPartner(d.cfg, pipeline, idx); ok {
+			label := fmt.Sprintf("%s (passo %d)", partner[1], partner[3].(int)+1)
+			rows = append(rows, row{
+				label: "Par de espelho", value: label + " · ⏎ copia include/exclude para lá",
+				kind: rowMirrorPair, path: stepPath, partner: partner,
+				help: "A outra ponta deste espelho. Copiar alinha os filtros das duas pontas; os demais parâmetros não mudam.",
+			})
+		}
+	}
+
+	known := func(k string) bool { return spec.Param(k) != nil }
+	for _, r := range unknownRows(params, paramsPath, known) {
+		r.problem = fmt.Sprintf("parâmetro não existe em %s", action)
+		rows = append(rows, r)
+	}
+	return rows
 }
 
 // stepRow resume um passo: ação e parâmetros principais.
@@ -457,6 +571,7 @@ func unknownRows(node *yaml.Node, path config.NodePath, known func(string) bool)
 			continue
 		}
 		rows = append(rows, row{
+			kind:    rowUnknown,
 			label:   k,
 			value:   compactYAML(config.Lookup(node, config.NodePath{k})),
 			problem: "chave não reconhecida pelo schema",

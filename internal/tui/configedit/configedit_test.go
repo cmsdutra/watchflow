@@ -90,7 +90,7 @@ func TestNavigationListsSectionsWatchersAndPipelines(t *testing.T) {
 		t.Fatalf("falha ao abrir: %v / %v", m.fatal, m.doc.loadErr)
 	}
 	got := strings.Join(navLabels(m), ",")
-	want := "Daemon,Notificações,Watchers,a,b,+ novo watcher,Pipelines,a-to-b,b-to-a,sobrando"
+	want := "Daemon,Notificações,Watchers,a,b,+ novo watcher,Pipelines,a-to-b,b-to-a,sobrando,+ novo pipeline"
 	if got != want {
 		t.Fatalf("navegação = %s\n esperava %s", got, want)
 	}
@@ -185,7 +185,7 @@ pipelines:
 		t.Errorf("chave desconhecida: %q", w["extra"])
 	}
 
-	p := problems(m.doc.rows(m.nav[len(m.nav)-1]))
+	p := problems(m.doc.rows(m.nav[len(m.nav)-2]))
 	if !strings.Contains(p["1  nao.existe"], "desconhecida") {
 		t.Errorf("ação desconhecida: %v", p)
 	}

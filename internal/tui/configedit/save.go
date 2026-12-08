@@ -164,9 +164,30 @@ func describeReload(res *ipc.ReloadResponse) string {
 	if len(res.WatchersUpdated) > 0 {
 		parts = append(parts, "~"+strings.Join(res.WatchersUpdated, ", ~"))
 	}
+	var pparts []string
+	if len(res.PipelinesAdded) > 0 {
+		pparts = append(pparts, "+"+strings.Join(res.PipelinesAdded, ", +"))
+	}
+	if len(res.PipelinesRemoved) > 0 {
+		pparts = append(pparts, "-"+strings.Join(res.PipelinesRemoved, ", -"))
+	}
+	if len(res.PipelinesUpdated) > 0 {
+		pparts = append(pparts, "~"+strings.Join(res.PipelinesUpdated, ", ~"))
+	}
+
 	text := "salvo e recarregado"
+	var groups []string
 	if len(parts) > 0 {
-		text += ": watchers " + strings.Join(parts, " ")
+		groups = append(groups, "watchers "+strings.Join(parts, " "))
+	}
+	if len(pparts) > 0 {
+		groups = append(groups, "pipelines "+strings.Join(pparts, " "))
+	}
+	if res.NotificationsChanged {
+		groups = append(groups, "notificações")
+	}
+	if len(groups) > 0 {
+		text += ": " + strings.Join(groups, "; ")
 	}
 	if len(res.NeedsRestart) > 0 {
 		text += ". Reinicie o serviço para aplicar: " + strings.Join(res.NeedsRestart, ", ")
