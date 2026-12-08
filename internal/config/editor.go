@@ -112,6 +112,9 @@ func RemoveWatcherFromFile(filePath string, name string) error {
 	return atomicWriteFile(expanded, newData)
 }
 
+// watchersPath é a posição da lista de watchers no documento.
+var watchersPath = NodePath{"watchers"}
+
 // AddWatcherYAML devolve o YAML de data com um novo watcher anexado à seção
 // 'watchers'. Falha se já existir um watcher com o mesmo nome.
 func AddWatcherYAML(data []byte, w WatcherConfig) ([]byte, error) {
@@ -122,64 +125,53 @@ func AddWatcherYAML(data []byte, w WatcherConfig) ([]byte, error) {
 		return nil, fmt.Errorf("caminho do watcher é obrigatório")
 	}
 
-	root, watchersNode, err := parseWatchersNode(data)
+	doc, err := parseWithWatchers(data)
 	if err != nil {
 		return nil, err
 	}
 
-	for _, item := range watchersNode.Content {
-		if nameVal := mappingValue(item, "name"); nameVal != nil && nameVal.Value == w.Name {
-			return nil, fmt.Errorf("já existe um watcher chamado '%s'", w.Name)
-		}
+	if FindSeqItemByKey(doc, watchersPath, "name", w.Name) >= 0 {
+		return nil, fmt.Errorf("já existe um watcher chamado '%s'", w.Name)
 	}
 
-	watchersNode.Content = append(watchersNode.Content, watcherToNode(w))
+	if err := AppendSeqItem(doc, watchersPath, watcherToNode(w)); err != nil {
+		return nil, err
+	}
 
-	return encodeNode(root)
+	return EncodeDocument(doc)
 }
 
 // RemoveWatcherYAML devolve o YAML de data sem o watcher de nome dado. Falha
 // se nenhum watcher com esse nome existir.
 func RemoveWatcherYAML(data []byte, name string) ([]byte, error) {
-	root, watchersNode, err := parseWatchersNode(data)
+	doc, err := parseWithWatchers(data)
 	if err != nil {
 		return nil, err
 	}
 
-	idx := -1
-	for i, item := range watchersNode.Content {
-		if nameVal := mappingValue(item, "name"); nameVal != nil && nameVal.Value == name {
-			idx = i
-			break
-		}
-	}
+	idx := FindSeqItemByKey(doc, watchersPath, "name", name)
 	if idx == -1 {
 		return nil, fmt.Errorf("nenhum watcher chamado '%s' encontrado", name)
 	}
 
-	watchersNode.Content = append(watchersNode.Content[:idx], watchersNode.Content[idx+1:]...)
+	if err := DeleteAt(doc, watchersPath.Child(idx)); err != nil {
+		return nil, err
+	}
 
-	return encodeNode(root)
+	return EncodeDocument(doc)
 }
 
-// parseWatchersNode decodifica data em uma árvore de nós e localiza a
-// sequência 'watchers' no mapa raiz.
-func parseWatchersNode(data []byte) (root *yaml.Node, watchers *yaml.Node, err error) {
-	root = &yaml.Node{}
-	if err := yaml.Unmarshal(data, root); err != nil {
-		return nil, nil, fmt.Errorf("sintaxe YAML inválida: %w", err)
+// parseWithWatchers decodifica data e confere que a seção 'watchers' existe e
+// é uma lista.
+func parseWithWatchers(data []byte) (*yaml.Node, error) {
+	doc, err := ParseDocument(data)
+	if err != nil {
+		return nil, err
 	}
-	if len(root.Content) == 0 || root.Content[0].Kind != yaml.MappingNode {
-		return nil, nil, fmt.Errorf("estrutura de configuração inesperada: raiz não é um mapa")
+	if n := Lookup(doc, watchersPath); n == nil || n.Kind != yaml.SequenceNode {
+		return nil, fmt.Errorf("seção 'watchers' não encontrada ou não é uma lista")
 	}
-
-	docMap := root.Content[0]
-	watchersNode := mappingValue(docMap, "watchers")
-	if watchersNode == nil || watchersNode.Kind != yaml.SequenceNode {
-		return nil, nil, fmt.Errorf("seção 'watchers' não encontrada ou não é uma lista")
-	}
-
-	return root, watchersNode, nil
+	return doc, nil
 }
 
 // mappingValue busca o nó de valor associado a key dentro de um nó de mapa.
