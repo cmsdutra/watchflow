@@ -169,6 +169,15 @@ type ReloadResponse struct {
 	WatchersUpdated []string `json:"watchers_updated,omitempty"`
 	PipelinesTotal  int      `json:"pipelines_total"`
 
+	// Pipelines cuja definição mudou. Valem para os jobs seguintes sem
+	// reiniciar nenhum watcher.
+	PipelinesAdded   []string `json:"pipelines_added,omitempty"`
+	PipelinesRemoved []string `json:"pipelines_removed,omitempty"`
+	PipelinesUpdated []string `json:"pipelines_updated,omitempty"`
+
+	// NotificationsChanged indica que a seção 'notifications' mudou.
+	NotificationsChanged bool `json:"notifications_changed,omitempty"`
+
 	// NeedsRestart lista as mudanças que não podem ser aplicadas com o daemon
 	// no ar (a seção 'daemon'), para que o usuário saiba que precisa reiniciar.
 	NeedsRestart []string `json:"needs_restart,omitempty"`

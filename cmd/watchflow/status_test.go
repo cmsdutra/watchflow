@@ -64,6 +64,7 @@ func (m *cliMockHandler) Reload(_ context.Context) (*ipc.ReloadResponse, error) 
 	return &ipc.ReloadResponse{
 		Success: true, Message: "configuração recarregada",
 		WatchersAdded: []string{"novo-vault"}, PipelinesTotal: 1,
+		PipelinesUpdated: []string{"vault-git-sync"},
 	}, nil
 }
 

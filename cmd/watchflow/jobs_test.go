@@ -134,4 +134,7 @@ func TestCLI_Reload(t *testing.T) {
 	if !strings.Contains(out, "+ novo-vault") {
 		t.Errorf("esperava o watcher adicionado listado:\n%s", out)
 	}
+	if !strings.Contains(out, "~ pipeline vault-git-sync") {
+		t.Errorf("esperava o pipeline alterado listado:\n%s", out)
+	}
 }
