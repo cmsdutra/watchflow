@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -96,6 +97,19 @@ func TestMVP_FullAutonomousSyncDemonstration(t *testing.T) {
 		_ = coord.Start(daemonCtx)
 	}()
 
+	// Encerra o daemon uma única vez: no Marco 6 ou, se o teste falhar antes,
+	// na limpeza. Sem isso, no Windows o state.db continua aberto e a remoção
+	// do diretório temporário falha.
+	var shutdownOnce sync.Once
+	shutdown := func() {
+		shutdownOnce.Do(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = coord.Shutdown(ctx)
+		})
+	}
+	t.Cleanup(shutdown)
+
 	// Aguarda o socket e o fim do registro dos watchers: o IPC responde antes
 	// de a captura começar.
 	client := ipc.NewClient(sockPath)
@@ -139,8 +153,11 @@ func TestMVP_FullAutonomousSyncDemonstration(t *testing.T) {
 	time.Sleep(30 * time.Millisecond)
 	vault1.WriteFile("Inbox/ideia2.md", "# Ideia 2\nTexto da nota 2.")
 
-	// Aguarda processamento do debouncer (100ms) + pipeline Git (add + commit + push)
-	time.Sleep(1200 * time.Millisecond)
+	// Aguarda o debouncer (100ms) e o pipeline Git (add + commit + push)
+	// chegarem ao remote.
+	pullUntil(t, vault2, "ideia2.md no remote", func() bool {
+		return exists(vault2, "Inbox/ideia2.md")
+	})
 
 	// Verifica se Vault 1 possui o commit automático
 	v1Log := vault1.MustRunGit("log", "--oneline", "-n", "1")
@@ -148,8 +165,7 @@ func TestMVP_FullAutonomousSyncDemonstration(t *testing.T) {
 		t.Fatalf("commit automático não encontrado no Vault 1. Log: %s", v1Log)
 	}
 
-	// Verifica se Vault 2 recebe os novos arquivos ao puxar do remote bare
-	vault2.MustRunGit("pull", "origin", "main")
+	// Verifica se Vault 2 recebeu os novos arquivos do remote bare
 	if content := vault2.ReadFile("Inbox/ideia1.md"); !strings.Contains(content, "Texto da nota 1.") {
 		t.Fatalf("Vault 2 não recebeu ideia1.md sincronizada: %s", content)
 	}
@@ -168,14 +184,17 @@ func TestMVP_FullAutonomousSyncDemonstration(t *testing.T) {
 	// Criação de nota no modo offline
 	vault1.WriteFile("Inbox/offline_note.md", "# Nota Offline\nCriada sem conexão.")
 
-	// Aguarda o pipeline tentar executar e falhar no git.push
-	time.Sleep(1200 * time.Millisecond)
-
-	// A nota local DEVE estar commitada com segurança no histórico do Git (Anti-Data-Loss)
-	v1OfflineLog := vault1.MustRunGit("log", "--oneline", "-n", "1")
-	if !strings.Contains(v1OfflineLog, "watchflow: auto-sync") {
-		t.Fatalf("Vault 1 não realizou commit local no modo offline! Log: %s", v1OfflineLog)
-	}
+	// Aguarda o pipeline commitar e falhar no envio: a nota local DEVE estar
+	// commitada com segurança no histórico do Git (Anti-Data-Loss).
+	waitUntil(t, "commit local da nota offline", func() bool {
+		files, err := vault1.RunGit("log", "-n", "1", "--name-only", "--format=%s")
+		return err == nil && strings.Contains(files, "watchflow: auto-sync") && strings.Contains(files, "offline_note.md")
+	})
+	// Dá tempo ao git.push falhar contra o remote quebrado antes de restaurar.
+	waitUntil(t, "job offline encerrado", func() bool {
+		st, err := client.Status(context.Background())
+		return err == nil && st.RunningJobs == 0
+	})
 
 	// Restaura a conexão com o remote bare
 	vault1.MustRunGit("remote", "set-url", "origin", bareRemote)
@@ -186,10 +205,10 @@ func TestMVP_FullAutonomousSyncDemonstration(t *testing.T) {
 		t.Fatalf("falha ao engatilhar sync manual após retorno da rede: %v", err)
 	}
 
-	time.Sleep(1200 * time.Millisecond)
-
 	// Vault 2 agora deve conseguir receber a nota offline
-	vault2.MustRunGit("pull", "origin", "main")
+	pullUntil(t, vault2, "offline_note.md no remote", func() bool {
+		return exists(vault2, "Inbox/offline_note.md")
+	})
 	if content := vault2.ReadFile("Inbox/offline_note.md"); !strings.Contains(content, "Criada sem conexão.") {
 		t.Fatalf("Vault 2 não recebeu offline_note.md após reconexão: %s", content)
 	}
@@ -206,16 +225,14 @@ func TestMVP_FullAutonomousSyncDemonstration(t *testing.T) {
 	// Concorrentemente, Vault 1 cria uma nota local distinta
 	vault1.WriteFile("Inbox/local_concurrent.md", "# Nota Local Concorrente\nCriada no laptop principal.")
 
-	// Aguarda processamento: Vault 1 deve commitar localmente, fetch, 3-way merge limpo e push
-	time.Sleep(1500 * time.Millisecond)
-
-	// Vault 1 deve ter a nota do peer mesclada
+	// Vault 1 deve commitar localmente, buscar, mesclar em 3 vias e enviar;
+	// Vault 2 puxa a mesclagem e deve ter ambas as notas.
+	pullUntil(t, vault2, "mesclagem do Vault 1 no remote", func() bool {
+		return exists(vault2, "Inbox/local_concurrent.md")
+	})
 	if content := vault1.ReadFile("Inbox/peer_note.md"); !strings.Contains(content, "Criada no outro laptop.") {
 		t.Fatalf("Vault 1 não incorporou a nota do peer via Safe Git Sync: %s", content)
 	}
-
-	// Vault 2 puxa a mesclagem e deve ter ambas as notas
-	vault2.MustRunGit("pull", "origin", "main")
 	if content := vault2.ReadFile("Inbox/local_concurrent.md"); !strings.Contains(content, "Criada no laptop principal.") {
 		t.Fatalf("Vault 2 não recebeu local_concurrent.md mesclada: %s", content)
 	}
@@ -226,8 +243,11 @@ func TestMVP_FullAutonomousSyncDemonstration(t *testing.T) {
 	t.Log("--- Marco 5: Proteção em Conflito de Linhas (git merge --abort) ---")
 	// 1. Cria base compartilhada para o arquivo de conflito
 	vault1.WriteFile("Inbox/shared_doc.md", "# Título Original\nLinha A original.\nLinha B original.")
-	time.Sleep(1200 * time.Millisecond) // sincroniza
-	vault2.MustRunGit("pull", "origin", "main")
+	// Só segue quando o Vault 1 já enviou a base: antes disso, o push do
+	// Vault 2 abaixo seria recusado (o remote andaria depois do pull).
+	pullUntil(t, vault2, "shared_doc.md no remote", func() bool {
+		return exists(vault2, "Inbox/shared_doc.md")
+	})
 
 	// 2. Vault 2 altera linha A e envia ao remote
 	vault2.WriteFile("Inbox/shared_doc.md", "# Título Alterado no Peer\nLinha A alterada no peer.\nLinha B original.")
@@ -239,7 +259,10 @@ func TestMVP_FullAutonomousSyncDemonstration(t *testing.T) {
 	vault1.WriteFile("Inbox/shared_doc.md", localContent)
 
 	// Aguarda Safe Git Sync detectar a colisão de merge
-	time.Sleep(1500 * time.Millisecond)
+	waitUntil(t, "watcher em CONFLICT_HALTED", func() bool {
+		st, err := client.Status(context.Background())
+		return err == nil && len(st.Watchers) == 1 && st.Watchers[0].Status == string(queue.WatcherConflictHalted)
+	})
 
 	// 4. Verificação das Garantias Anti-Data-Loss:
 	// A) O worktree local do Vault 1 DEVE estar limpo (sem marcadores <<<<<<< HEAD)
@@ -274,9 +297,42 @@ func TestMVP_FullAutonomousSyncDemonstration(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 
 	// Shutdown formal para liberação dos locks
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelShutdown()
-	_ = coord.Shutdown(shutdownCtx)
+	shutdown()
 
 	t.Log("🎉 Todos os 6 marcos do MVP foram homologados com 100% de sucesso e 0 perdas de dados!")
+}
+
+// syncTimeout é o prazo para cada etapa assíncrona do daemon. Folgado de
+// propósito: no CI do Windows, git e fsnotify são bem mais lentos.
+const syncTimeout = 20 * time.Second
+
+// waitUntil espera cond ficar verdadeira, conferindo a cada 50ms, e falha o
+// teste se o prazo acabar.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(syncTimeout)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("tempo esgotado (%s) esperando: %s", syncTimeout, what)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// pullUntil puxa o remote no sandbox até cond ficar verdadeira.
+func pullUntil(t *testing.T, s *testutil.GitSandbox, what string, cond func() bool) {
+	t.Helper()
+	waitUntil(t, what, func() bool {
+		if _, err := s.RunGit("pull", "origin", "main"); err != nil {
+			return false
+		}
+		return cond()
+	})
+}
+
+// exists diz se relPath já existe no sandbox (sem falhar o teste, ao
+// contrário de ReadFile).
+func exists(s *testutil.GitSandbox, relPath string) bool {
+	_, err := os.Stat(filepath.Join(s.RootDir, relPath))
+	return err == nil
 }
