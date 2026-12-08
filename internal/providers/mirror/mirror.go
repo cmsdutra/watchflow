@@ -51,6 +51,15 @@ type parsedParams struct {
 	onlyOnLocalChanges bool
 }
 
+var syncParams = []string{
+	"target", "include", "exclude", "direction",
+	"state_file", "delete", "prune_empty_dirs", "suppress_echo",
+	"only_on_local_changes",
+}
+
+// ParamNames devolve os parâmetros aceitos pela action.
+func (a *SyncAction) ParamNames() []string { return syncParams }
+
 // Validate valida os parâmetros da action 'mirror.sync' antes da execução.
 func (a *SyncAction) Validate(params map[string]interface{}) error {
 	_, err := parseParams(params)
@@ -58,11 +67,7 @@ func (a *SyncAction) Validate(params map[string]interface{}) error {
 }
 
 func parseParams(params map[string]interface{}) (*parsedParams, error) {
-	if err := rejectUnknownParams(params,
-		"target", "include", "exclude", "direction",
-		"state_file", "delete", "prune_empty_dirs", "suppress_echo",
-		"only_on_local_changes",
-	); err != nil {
+	if err := rejectUnknownParams(params, syncParams...); err != nil {
 		return nil, err
 	}
 

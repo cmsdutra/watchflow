@@ -54,6 +54,13 @@ type ActionProvider interface {
 	Execute(ctx *StepContext) (*StepResult, error)
 }
 
+// ParamLister é implementado pelas ações que declaram os parâmetros aceitos.
+// A tela de Configuração usa o catálogo de internal/config para montar os
+// formulários, e um teste confere que ele bate com esta lista.
+type ParamLister interface {
+	ParamNames() []string
+}
+
 // Registry gerencia o catálogo thread-safe de ações registradas no sistema.
 type Registry struct {
 	mu      sync.RWMutex

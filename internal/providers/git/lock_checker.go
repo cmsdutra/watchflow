@@ -18,9 +18,14 @@ func (a *LockCheckerAction) Name() string {
 	return "git.check_locks"
 }
 
+var lockCheckerParams = []string{"max_wait", "max_wait_lock", "poll_interval"}
+
+// ParamNames devolve os parâmetros aceitos pela action.
+func (a *LockCheckerAction) ParamNames() []string { return lockCheckerParams }
+
 // Validate valida os parâmetros opcionais da action 'git.check_locks'.
 func (a *LockCheckerAction) Validate(params map[string]interface{}) error {
-	if err := rejectUnknownParams("git.check_locks", params, "max_wait", "max_wait_lock", "poll_interval"); err != nil {
+	if err := rejectUnknownParams("git.check_locks", params, lockCheckerParams...); err != nil {
 		return err
 	}
 

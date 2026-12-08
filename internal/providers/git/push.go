@@ -20,9 +20,14 @@ func (a *PushAction) Name() string {
 	return "git.push"
 }
 
+var pushParams = []string{"remote", "branch", "set_upstream"}
+
+// ParamNames devolve os parâmetros aceitos pela action.
+func (a *PushAction) ParamNames() []string { return pushParams }
+
 // Validate valida os parâmetros opcionais da action 'git.push'.
 func (a *PushAction) Validate(params map[string]interface{}) error {
-	if err := rejectUnknownParams("git.push", params, "remote", "branch", "set_upstream"); err != nil {
+	if err := rejectUnknownParams("git.push", params, pushParams...); err != nil {
 		return err
 	}
 	if val, ok := params["remote"]; ok {

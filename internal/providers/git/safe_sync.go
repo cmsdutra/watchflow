@@ -36,9 +36,14 @@ func (a *SafeSyncAction) Name() string {
 	return "git.safe_sync"
 }
 
+var safeSyncParams = []string{"remote", "branch"}
+
+// ParamNames devolve os parâmetros aceitos pela action.
+func (a *SafeSyncAction) ParamNames() []string { return safeSyncParams }
+
 // Validate valida os parâmetros opcionais da action 'git.safe_sync'.
 func (a *SafeSyncAction) Validate(params map[string]interface{}) error {
-	if err := rejectUnknownParams("git.safe_sync", params, "remote", "branch"); err != nil {
+	if err := rejectUnknownParams("git.safe_sync", params, safeSyncParams...); err != nil {
 		return err
 	}
 	if val, ok := params["remote"]; ok {

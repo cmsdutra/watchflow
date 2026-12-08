@@ -50,9 +50,14 @@ func (a *AddAction) Name() string {
 	return "git.add"
 }
 
+var addParams = []string{"pathspec", "all", "portable_paths"}
+
+// ParamNames devolve os parâmetros aceitos pela action.
+func (a *AddAction) ParamNames() []string { return addParams }
+
 // Validate valida os parâmetros opcionais da action 'git.add'.
 func (a *AddAction) Validate(params map[string]interface{}) error {
-	if err := rejectUnknownParams("git.add", params, "pathspec", "all", "portable_paths"); err != nil {
+	if err := rejectUnknownParams("git.add", params, addParams...); err != nil {
 		return err
 	}
 	if val, ok := params["portable_paths"]; ok {
@@ -289,9 +294,14 @@ func (a *CommitAction) Name() string {
 	return "git.commit"
 }
 
+var commitParams = []string{"message", "allow_empty"}
+
+// ParamNames devolve os parâmetros aceitos pela action.
+func (a *CommitAction) ParamNames() []string { return commitParams }
+
 // Validate valida os parâmetros opcionais da action 'git.commit'.
 func (a *CommitAction) Validate(params map[string]interface{}) error {
-	if err := rejectUnknownParams("git.commit", params, "message", "allow_empty"); err != nil {
+	if err := rejectUnknownParams("git.commit", params, commitParams...); err != nil {
 		return err
 	}
 	if val, ok := params["message"]; ok {
