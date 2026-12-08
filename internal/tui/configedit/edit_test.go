@@ -406,3 +406,29 @@ func TestLocateError(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveChangesOnlyEditedLines(t *testing.T) {
+	body := strings.Replace(validBody, "notifications:", "\nnotifications:", 1)
+	body = strings.Replace(body, "  enabled: true\n", "  enabled: true      # alinhado\n", 1)
+	path, _ := writeConfig(t, body)
+	original, _ := os.ReadFile(path)
+	m := New(path, Options{Standalone: true})
+
+	m = focusRow(t, m, "a", "Pull interval")
+	m, _ = step(t, m, keyEnter)
+	m = typeText(t, m, "1m")
+	m, _ = step(t, m, keyEnter, runes("w"))
+	if strings.Contains(m.View(), "regravado pelo encoder") {
+		t.Fatal("não deveria avisar de reformatação quando só a linha editada muda")
+	}
+	m, _ = step(t, m, runes("s"))
+
+	saved, _ := os.ReadFile(path)
+	want := strings.Replace(string(original), `pull_interval: "2m"`, `pull_interval: "1m"`, 1)
+	if string(saved) != want {
+		t.Fatalf("gravação mudou mais que a linha editada:\n%s", saved)
+	}
+	if m.Dirty() {
+		t.Fatal("depois de salvar o rascunho não deveria estar modificado")
+	}
+}

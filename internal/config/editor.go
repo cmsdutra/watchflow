@@ -56,6 +56,7 @@ func AddWatcherToFile(filePath string, w WatcherConfig) error {
 	if err != nil {
 		return err
 	}
+	newData = KeepFormatting(data, newData)
 
 	if _, err := LoadBytes(newData, true); err != nil {
 		return fmt.Errorf("a configuração resultante seria inválida: %w", err)
@@ -104,6 +105,7 @@ func RemoveWatcherFromFile(filePath string, name string) error {
 	if err != nil {
 		return err
 	}
+	newData = KeepFormatting(data, newData)
 
 	if _, err := LoadBytes(newData, true); err != nil {
 		return fmt.Errorf("a configuração resultante seria inválida: %w", err)

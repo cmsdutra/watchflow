@@ -8,6 +8,9 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+#### Corrigido
+- **Gravar a configuração não reformata mais o arquivo:** `config add-watcher`, `config remove-watcher` e o modo Configuração da TUI alteram só as linhas editadas. Linhas em branco, o alinhamento dos comentários à direita e as quebras de linha (LF ou CRLF) ficam como estavam. Se a edição não puder ser aplicada linha a linha com segurança, o arquivo é regravado pelo encoder, como antes, e a TUI avisa. O diff da TUI agora mostra exatamente o que muda no disco.
+
 ---
 
 ## [0.6.0] - 2026-12-08
