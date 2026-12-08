@@ -47,11 +47,11 @@ func TestValidate(t *testing.T) {
 	validCases := []map[string]interface{}{
 		{"target": "/tmp/lite"},
 		{
-			"target":           "~/Chaos_lite",
-			"include":          []interface{}{"**/*.md", "999_Sistema/scripts/**"},
-			"exclude":          []string{".obsidian/**", ".venv/**"},
-			"direction":        "bidirectional",
-			"state_file":       ".watchflow-mirror.json",
+			"target":                "~/Chaos_lite",
+			"include":               []interface{}{"**/*.md", "999_Sistema/scripts/**"},
+			"exclude":               []string{".obsidian/**", ".venv/**"},
+			"direction":             "bidirectional",
+			"state_file":            ".watchflow-mirror.json",
 			"delete":                true,
 			"prune_empty_dirs":      true,
 			"suppress_echo":         false,
