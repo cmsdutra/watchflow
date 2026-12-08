@@ -15,11 +15,11 @@ import (
 type LintKind string
 
 const (
-	// LintUnusedPipeline: pipeline declarado que nenhum watcher referencia.
+	// LintUnusedPipeline marca pipeline declarado que nenhum watcher referencia.
 	LintUnusedPipeline LintKind = "pipeline-sem-uso"
-	// LintStepOrder: passo que deveria vir depois de outro aparece antes.
+	// LintStepOrder marca passo que deveria vir depois de outro e aparece antes.
 	LintStepOrder LintKind = "ordem-de-passos"
-	// LintMirrorPair: as duas pontas de um par de espelho divergem.
+	// LintMirrorPair marca as duas pontas de um par de espelho que divergem.
 	LintMirrorPair LintKind = "par-de-espelho"
 )
 
