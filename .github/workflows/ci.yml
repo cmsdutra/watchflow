@@ -56,8 +56,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: golangci/golangci-lint-action@v6
+      - uses: golangci/golangci-lint-action@v9
         with:
+          # Fixada para o CI e o 'make lint' darem o mesmo resultado; ao
+          # atualizar, mude também GOLANGCI_LINT_VERSION no Makefile.
+          version: v2.15.0
           args: --timeout=5m
 
   # Os scripts de instalação não têm cobertura de teste, e a falha típica deles

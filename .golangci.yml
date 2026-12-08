@@ -1,42 +1,49 @@
+# Configuração do golangci-lint v2. A versão usada no CI está fixada em
+# .github/workflows/ci.yml; use a mesma localmente (make lint) para que os
+# resultados batam.
+version: "2"
+
 run:
-  timeout: 5m
   tests: true
 
 linters:
+  # 'standard' já liga errcheck, govet, ineffassign, staticcheck e unused; a
+  # lista explícita documenta o conjunto e protege contra mudança do padrão.
+  default: standard
   enable:
     - errcheck
-    - gosimple
     - govet
     - ineffassign
     - staticcheck
     - unused
-    - gofmt
     - revive
+  settings:
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        - shadow
+    revive:
+      rules:
+        - name: exported
+          disabled: false
+        - name: blank-imports
+          disabled: false
+        - name: context-as-argument
+          disabled: false
+        - name: dot-imports
+          disabled: false
+        - name: error-naming
+          disabled: false
+        - name: if-return
+          disabled: false
+        - name: var-naming
+          disabled: false
 
-linters-settings:
-  govet:
-    enable-all: true
-    disable:
-      - fieldalignment
-      - shadow
-  revive:
-    rules:
-      - name: exported
-        disabled: false
-      - name: blank-imports
-        disabled: false
-      - name: context-as-argument
-        disabled: false
-      - name: dot-imports
-        disabled: false
-      - name: error-naming
-        disabled: false
-      - name: if-return
-        disabled: false
-      - name: var-naming
-        disabled: false
+formatters:
+  enable:
+    - gofmt
 
 issues:
-  exclude-use-default: false
   max-issues-per-linter: 0
   max-same-issues: 0

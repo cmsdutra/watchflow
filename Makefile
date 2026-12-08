@@ -8,6 +8,9 @@ VERSION ?= $(shell (git describe --tags --always --dirty 2>/dev/null || echo "0.
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
 DATE ?= $(shell date -u +'%Y-%m-%dT%H:%M:%SZ')
 
+# Mesma versão fixada no job Lint de .github/workflows/ci.yml.
+GOLANGCI_LINT_VERSION := v2.15.0
+
 LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE) -s -w
 
 .PHONY: all build test lint clean help
@@ -26,9 +29,13 @@ test:
 	@echo "==> Executando testes unitários..."
 	go test -v -race ./...
 
-## lint: Executa o golangci-lint sobre todos os pacotes
+## lint: Executa o golangci-lint sobre todos os pacotes (mesma versão do CI)
 lint:
-	@echo "==> Executando golangci-lint..."
+	@echo "==> Executando golangci-lint $(GOLANGCI_LINT_VERSION)..."
+	@if ! golangci-lint --version 2>/dev/null | grep -q "version $(GOLANGCI_LINT_VERSION:v%=%) "; then \
+		echo "    aviso: a versão instalada difere da do CI ($(GOLANGCI_LINT_VERSION)); para igualar:"; \
+		echo "    go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)"; \
+	fi
 	golangci-lint run ./...
 
 ## clean: Remove binários compilados e artefatos temporários
