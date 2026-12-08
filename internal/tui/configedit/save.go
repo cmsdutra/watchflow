@@ -1,6 +1,7 @@
 package configedit
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -51,24 +52,28 @@ func (m Model) startSave() (tea.Model, tea.Cmd) {
 	return m.showDiff(), nil
 }
 
-// showDiff abre a confirmação com as diferenças entre o arquivo lido e o
-// rascunho, ambos passados pelo mesmo encoder: assim o diff mostra só o que
-// o usuário mudou, e não a reformatação.
+// showDiff abre a confirmação com as diferenças entre o arquivo lido e o que
+// será gravado. O rascunho é aplicado sobre o arquivo original só nas linhas
+// alteradas (config.PreserveFormatting), então o diff mostra exatamente o que
+// muda no disco.
 func (m Model) showDiff() Model {
-	m.pending = m.doc.encoded()
-	m.diff = lineDiff(string(m.doc.baseline), string(m.pending))
+	encoded := m.doc.encoded()
+	m.pending = config.PreserveFormatting(m.doc.diskData, m.doc.baseline, encoded)
+	m.reformats = bytes.Equal(m.pending, encoded) && !bytes.Equal(m.doc.diskData, m.doc.baseline)
+	m.diff = lineDiff(string(m.doc.diskData), string(m.pending))
 	m.diffScroll = 0
 	m.mode = modeDiff
 	return m
 }
 
-// reformatNote avisa quando gravar vai também reformatar o arquivo (o encoder
-// do yaml.v3 remove linhas em branco e realinha comentários à direita).
+// reformatNote avisa quando não foi possível aplicar só as linhas alteradas
+// e o arquivo vai ser regravado inteiro pelo encoder do yaml.v3 (que remove
+// linhas em branco e realinha comentários à direita).
 func (m Model) reformatNote() string {
-	if string(m.doc.diskData) == string(m.doc.baseline) {
+	if !m.reformats {
 		return ""
 	}
-	return "O arquivo será regravado pelo encoder YAML: os comentários ficam, mas linhas em branco entre seções podem sumir."
+	return "Não foi possível alterar só as linhas editadas: o arquivo será regravado pelo encoder YAML. Os comentários ficam, mas linhas em branco entre seções podem sumir."
 }
 
 func (m Model) handleDiffKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -120,7 +125,7 @@ func (m Model) writeFile() (tea.Model, tea.Cmd) {
 	// O arquivo gravado passa a ser a nova referência.
 	m.doc.diskData = data
 	m.doc.diskHash = sha256.Sum256(data)
-	m.doc.baseline = data
+	m.doc.baseline = m.doc.encoded()
 	m.undo = nil
 	m.pending = nil
 

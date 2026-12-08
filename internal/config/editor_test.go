@@ -336,3 +336,34 @@ func TestSaveConfigFileWritesBackupAndValidates(t *testing.T) {
 		}
 	}
 }
+
+func TestAddAndRemoveWatcherKeepFileFormatting(t *testing.T) {
+	tempDir := t.TempDir()
+	existingVault := filepath.Join(tempDir, "existente")
+	newVault := filepath.Join(tempDir, "novo")
+	for _, dir := range []string{existingVault, newVault} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original := baseConfigYAML(t, tempDir, existingVault)
+	cfgPath := filepath.Join(tempDir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte(original), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := AddWatcherToFile(cfgPath, WatcherConfig{Name: "novo", Path: newVault}); err != nil {
+		t.Fatal(err)
+	}
+	added, _ := os.ReadFile(cfgPath)
+	if !strings.Contains(string(added), "version: 1\n\ndaemon:") || !strings.Contains(string(added), "\n\npipelines:") {
+		t.Fatalf("linhas em branco entre seções deveriam ficar:\n%s", added)
+	}
+
+	if err := RemoveWatcherFromFile(cfgPath, "novo"); err != nil {
+		t.Fatal(err)
+	}
+	if back, _ := os.ReadFile(cfgPath); string(back) != original {
+		t.Fatalf("adicionar e remover deveria devolver o arquivo original:\n%s", back)
+	}
+}

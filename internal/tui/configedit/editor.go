@@ -112,6 +112,7 @@ type Model struct {
 	diff       []diffLine
 	diffScroll int
 	pending    []byte
+	reformats  bool // pending é o rascunho inteiro reserializado (sem preservar formato)
 
 	// stepView, quando não nil, é o passo aberto no formulário (drill-down
 	// a partir do pipeline).
