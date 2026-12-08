@@ -199,3 +199,23 @@ func TestParseDocumentEmptyAndInvalid(t *testing.T) {
 		t.Error("esperava erro para raiz que não é mapa")
 	}
 }
+
+func TestRenameMapKey(t *testing.T) {
+	doc := mustDoc(t)
+	if err := RenameMapKey(doc, NodePath{"pipelines"}, "sync", "git"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(MapKeys(doc, NodePath{"pipelines"}), ",") != "git" {
+		t.Fatalf("chaves = %v", MapKeys(doc, NodePath{"pipelines"}))
+	}
+	if Lookup(doc, NodePath{"pipelines", "git", "timeout"}) == nil {
+		t.Error("valor não acompanhou a chave renomeada")
+	}
+	if err := RenameMapKey(doc, NodePath{"pipelines"}, "nao", "x"); err == nil {
+		t.Error("esperava erro para chave inexistente")
+	}
+	_ = InsertMapItem(doc, NodePath{"pipelines"}, "outro", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"})
+	if err := RenameMapKey(doc, NodePath{"pipelines"}, "git", "outro"); err == nil {
+		t.Error("esperava erro para destino existente")
+	}
+}

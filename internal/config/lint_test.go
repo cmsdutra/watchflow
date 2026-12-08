@@ -185,3 +185,18 @@ pipelines:
 		t.Fatalf("avisos inesperados: %v", ws)
 	}
 }
+
+func TestMirrorPartner(t *testing.T) {
+	cfg := lintFixture(t, mirrorPairFixture)
+	got, ok := MirrorPartner(cfg, "chaos-with-lite", 1)
+	if !ok || got.String() != "pipelines.lite-with-chaos.steps[0]" {
+		t.Fatalf("parceiro = %v, %v", got, ok)
+	}
+	got, ok = MirrorPartner(cfg, "lite-with-chaos", 0)
+	if !ok || got.String() != "pipelines.chaos-with-lite.steps[1]" {
+		t.Fatalf("parceiro inverso = %v, %v", got, ok)
+	}
+	if _, ok := MirrorPartner(cfg, "chaos-with-lite", 0); ok {
+		t.Error("git.add não tem parceiro de espelho")
+	}
+}

@@ -349,6 +349,28 @@ func MoveSeqItem(doc *yaml.Node, path NodePath, from, to int) error {
 	return nil
 }
 
+// RenameMapKey troca a chave from por to no mapa em path, mantendo a posição,
+// o valor e os comentários. Falha se from não existir ou to já existir.
+func RenameMapKey(doc *yaml.Node, path NodePath, from, to string) error {
+	m := resolveAlias(Lookup(doc, path))
+	if m == nil || m.Kind != yaml.MappingNode {
+		return fmt.Errorf("'%s' não é um mapa", path.String())
+	}
+	if from == to {
+		return nil
+	}
+	if mappingValue(m, to) != nil {
+		return fmt.Errorf("'%s' já existe em '%s'", to, path.String())
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == from {
+			m.Content[i].Value = to
+			return nil
+		}
+	}
+	return fmt.Errorf("'%s' não existe em '%s'", from, path.String())
+}
+
 // FindSeqItemByKey devolve o índice do primeiro mapa da sequência em path cujo
 // campo key vale value, ou -1. Usado para achar um watcher pelo nome.
 func FindSeqItemByKey(doc *yaml.Node, path NodePath, key, value string) int {

@@ -125,3 +125,20 @@ func TestFieldValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateGlob(t *testing.T) {
+	for _, ok := range []string{"**/*.md", ".git/**", "*.{md,base}", `dir\sub\*.md`} {
+		if err := ValidateGlob(ok); err != nil {
+			t.Errorf("%q deveria ser válido: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "  ", "[abc", "{a,b"} {
+		if err := ValidateGlob(bad); err == nil {
+			t.Errorf("%q deveria ser inválido", bad)
+		}
+	}
+	ignore := WatcherSection.Field("ignore")
+	if err := ignore.ValidateItem("[x"); err == nil {
+		t.Error("ValidateItem deveria validar o glob")
+	}
+}

@@ -193,6 +193,26 @@ func lintMirrorPairs(cfg *Config) []LintWarning {
 	return out
 }
 
+// MirrorPartner devolve o passo mirror.sync que forma par com o passo step do
+// pipeline dado (a outra ponta do espelho), se houver.
+func MirrorPartner(cfg *Config, pipeline string, step int) (NodePath, bool) {
+	ends := collectMirrorEnds(cfg)
+	for _, a := range ends {
+		if a.pipeline != pipeline || a.step != step {
+			continue
+		}
+		for _, b := range ends {
+			if b.pipeline == a.pipeline && b.step == a.step {
+				continue
+			}
+			if b.sources[a.target] && a.sources[b.target] {
+				return NodePath{"pipelines", b.pipeline, "steps", b.step}, true
+			}
+		}
+	}
+	return nil, false
+}
+
 // diffMirrorParam descreve a diferença de um parâmetro entre as duas pontas,
 // ou "" se forem iguais. Valores omitidos contam como o padrão da ação.
 func diffMirrorParam(f *Field, a, b mirrorEnd) string {

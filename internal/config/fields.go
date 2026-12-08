@@ -2,9 +2,12 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gobwas/glob"
 )
 
 // Registro de campos do schema: o que a tela de Configuração mostra para cada
@@ -123,6 +126,28 @@ func (f *Field) Validate(value string) error {
 	}
 	if f.Check != nil {
 		return f.Check(value)
+	}
+	return nil
+}
+
+// ValidateItem valida um item de um campo do tipo lista. Nas listas do schema
+// (ignore, include, exclude) todo item é um padrão glob.
+func (f *Field) ValidateItem(item string) error {
+	if f.Kind != KindStringList {
+		return nil
+	}
+	return ValidateGlob(item)
+}
+
+// ValidateGlob confere um padrão glob com a mesma biblioteca e o mesmo
+// separador usados pelo filtro de eventos e pelo mirror.sync.
+func ValidateGlob(pattern string) error {
+	norm := strings.TrimSpace(filepath.ToSlash(pattern))
+	if norm == "" {
+		return fmt.Errorf("padrão vazio")
+	}
+	if _, err := glob.Compile(norm, '/'); err != nil {
+		return fmt.Errorf("padrão glob inválido '%s': %w", norm, err)
 	}
 	return nil
 }
