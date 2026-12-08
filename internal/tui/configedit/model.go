@@ -7,6 +7,8 @@
 package configedit
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"sort"
@@ -25,6 +27,7 @@ const (
 	itemNotifications
 	itemWatchersHeader
 	itemWatcher
+	itemNewWatcher
 	itemPipelinesHeader
 	itemPipeline
 )
@@ -52,13 +55,25 @@ type row struct {
 	problem string
 	help    string
 	path    config.NodePath
+	// field é o campo registrado que a linha mostra; nil para linhas que não
+	// são editáveis como campo (passos, chaves desconhecidas, resumos).
+	field *config.Field
 }
 
-// document é o resultado de carregar o arquivo: a árvore de nós, a
-// configuração validada (nil se inválida) e os avisos.
+// document é o rascunho em edição: a árvore de nós, mais o resultado de
+// validá-la (configuração, erro e avisos), recalculado a cada mudança.
 type document struct {
-	path     string
-	doc      *yaml.Node
+	path string
+	doc  *yaml.Node
+
+	// diskData é o conteúdo do arquivo quando foi lido, e diskHash o seu
+	// hash, para detectar alteração externa antes de salvar.
+	diskData []byte
+	diskHash [sha256.Size]byte
+	// baseline é o arquivo lido, reserializado pelo mesmo encoder do
+	// rascunho: comparar com ele mostra só o que o usuário mudou.
+	baseline []byte
+
 	cfg      *config.Config
 	loadErr  error
 	warnings []warning
@@ -93,18 +108,48 @@ func loadDocument(path string) (*document, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	d := &document{path: path, doc: doc}
-	d.cfg, d.loadErr = config.LoadBytes(data, true)
-	if d.cfg != nil {
-		for _, w := range config.RepoWarnings(d.cfg) {
-			d.warnings = append(d.warnings, warning{text: w, paths: []config.NodePath{watcherPathFromMessage(doc, w)}})
-		}
-		for _, w := range config.Lint(d.cfg) {
-			d.warnings = append(d.warnings, warning{text: w.Message, paths: append([]config.NodePath{w.Path}, w.Related...)})
-		}
+	baseline, err := config.EncodeDocument(doc)
+	if err != nil {
+		return nil, err
 	}
+
+	d := &document{path: path, doc: doc, diskData: data, diskHash: sha256.Sum256(data), baseline: baseline}
+	d.analyze()
 	return d, nil
+}
+
+// encoded serializa o rascunho.
+func (d *document) encoded() []byte {
+	out, err := config.EncodeDocument(d.doc)
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+// dirty informa se o rascunho difere do arquivo lido.
+func (d *document) dirty() bool {
+	return !bytes.Equal(d.encoded(), d.baseline)
+}
+
+// analyze revalida o rascunho com as regras do daemon e recalcula os avisos.
+func (d *document) analyze() {
+	d.cfg, d.loadErr = config.LoadBytes(d.encoded(), true)
+	d.warnings = nil
+	if d.cfg == nil {
+		return
+	}
+	for _, w := range config.RepoWarnings(d.cfg) {
+		d.warnings = append(d.warnings, warning{text: w, paths: []config.NodePath{watcherPathFromMessage(d.doc, w)}})
+	}
+	for _, w := range config.Lint(d.cfg) {
+		d.warnings = append(d.warnings, warning{text: w.Message, paths: append([]config.NodePath{w.Path}, w.Related...)})
+	}
+}
+
+// pipelineNames devolve os pipelines declarados, na ordem do arquivo.
+func (d *document) pipelineNames() []string {
+	return config.MapKeys(d.doc, config.NodePath{"pipelines"})
 }
 
 // watcherPathFromMessage liga um aviso de RepoWarnings ("watcher 'x': ...")
@@ -142,6 +187,7 @@ func (d *document) navItems() []navItem {
 			items = append(items, navItem{kind: itemWatcher, label: label, path: config.NodePath{"watchers", i}, indent: true})
 		}
 	}
+	items = append(items, navItem{kind: itemNewWatcher, label: "+ novo watcher", path: config.NodePath{"watchers", "+"}, indent: true})
 
 	items = append(items, navItem{kind: itemPipelinesHeader, label: config.PipelineSection.Title, path: config.NodePath{"pipelines"}})
 	for _, name := range config.MapKeys(d.doc, config.NodePath{"pipelines"}) {
@@ -198,6 +244,8 @@ func (d *document) rows(it navItem) []row {
 		return d.summaryRows(it.path, "watcher(s)")
 	case itemPipelinesHeader:
 		return d.summaryRows(it.path, "pipeline(s)")
+	case itemNewWatcher:
+		return []row{{label: "Novo watcher", value: "⏎ para criar", help: "Pede o nome e a pasta; os demais campos começam com os padrões."}}
 	}
 	return nil
 }
@@ -226,7 +274,7 @@ func (d *document) sectionRows(sec *config.Section, path config.NodePath) []row 
 }
 
 func fieldRow(f *config.Field, parent *yaml.Node, parentPath config.NodePath) row {
-	r := row{label: f.Label, help: f.Help, path: parentPath.Child(f.Key)}
+	r := row{label: f.Label, help: f.Help, path: parentPath.Child(f.Key), field: f}
 	n := config.Lookup(parent, config.NodePath{f.Key})
 	if n == nil {
 		if f.Default == "" {

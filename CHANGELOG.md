@@ -8,6 +8,16 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+#### Adicionado
+- **Edição no modo Configuração da TUI** (`watchflow tui` → `c`, ou `watchflow config edit`): daemon, notificações e watchers agora são editáveis. Texto, duração e número abrem uma caixa de texto validada enquanto se digita; booleanos alternam com `Espaço`; campos de escolha percorrem as opções com `←/→`; `x` volta o campo ao padrão; os pipelines de um watcher são marcados numa lista. Watchers podem ser criados (`n`, com os mesmos padrões de `config add-watcher`) e removidos (`d`, com confirmação). `u` desfaz. A validação do daemon e os avisos do lint são refeitos a cada alteração.
+- **Salvar com conferência** (`w`): o rascunho é validado com as regras do daemon e, se houver erro, o cursor vai ao campo. Se o arquivo mudou no disco desde a abertura, a tela oferece reler ou sobrescrever. As diferenças aparecem para confirmação, o arquivo anterior fica em `config.yaml.bak` (com as mesmas permissões) e, se o daemon estiver no ar, a configuração é recarregada, com o resumo dos watchers afetados e o aviso de reiniciar quando a seção `daemon` mudou. Sair com alterações não salvas pede confirmação.
+
+#### Alterado
+- Nova dependência: `github.com/charmbracelet/bubbles` (caixa de texto).
+
+#### Conhecido
+- Gravar pelo modo Configuração reserializa o YAML: os comentários são mantidos, mas linhas em branco entre seções somem e comentários à direita perdem o alinhamento em coluna, como já acontecia em `config add-watcher`. A tela avisa antes de salvar.
+
 ---
 
 ## [0.4.0] - 2026-12-08

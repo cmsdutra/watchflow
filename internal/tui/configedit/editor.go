@@ -1,18 +1,35 @@
 package configedit
 
 import (
-	"fmt"
+	"context"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/cursor"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"github.com/watchflow/watchflow/internal/config"
+	"github.com/watchflow/watchflow/internal/ipc"
 )
 
 // CloseMsg avisa a TUI de monitoramento que o usuário saiu do modo
 // Configuração (Esc), quando ele foi aberto a partir dela.
 type CloseMsg struct{}
+
+// Reloader pede ao daemon que releia a configuração. ipc.Client o implementa.
+type Reloader interface {
+	Reload(ctx context.Context) (*ipc.ReloadResponse, error)
+}
+
+// Options configura o modo Configuração.
+type Options struct {
+	// Standalone indica que o modo foi aberto por 'watchflow config edit':
+	// sair encerra o programa em vez de voltar ao monitoramento.
+	Standalone bool
+	// Reloader, se presente, é chamado depois de salvar. Sem daemon no ar a
+	// chamada falha e a tela só avisa: o arquivo já foi gravado.
+	Reloader Reloader
+}
 
 type focusArea int
 
@@ -21,56 +38,130 @@ const (
 	focusForm
 )
 
+// mode é a interação em curso. Fora de modeBrowse, as teclas vão para o
+// diálogo aberto.
+type mode int
+
+const (
+	modeBrowse mode = iota
+	modeInput
+	modeChecklist
+	modeConfirm
+	modeDiff
+	modeConflict
+)
+
+// inputPurpose diz o que a caixa de texto está editando.
+type inputPurpose int
+
+const (
+	inputField inputPurpose = iota
+	inputNewWatcherName
+	inputNewWatcherPath
+)
+
 // navWidth é a largura fixa da coluna de navegação.
 const navWidth = 24
 
 // Model é o estado do modo Configuração.
 type Model struct {
 	path string
-	// standalone indica que o modo foi aberto por 'watchflow config edit':
-	// Esc encerra o programa em vez de voltar ao monitoramento.
-	standalone bool
+	opts Options
 
-	doc     *document
-	fatal   error
-	nav     []navItem
-	navIdx  int
-	rows    []row
-	rowIdx  int
-	focus   focusArea
-	width   int
-	height  int
-	message string
+	doc    *document
+	fatal  error
+	nav    []navItem
+	navIdx int
+	rows   []row
+	rowIdx int
+	focus  focusArea
+	width  int
+	height int
+
+	message    string
+	messageErr bool
+
+	// undo guarda o rascunho serializado antes de cada edição.
+	undo [][]byte
+
+	mode mode
+
+	// Caixa de texto (modeInput).
+	input        textinput.Model
+	inputPurpose inputPurpose
+	inputRow     row
+	inputErr     string
+	newName      string
+
+	// Lista de marcação de pipelines (modeChecklist).
+	checks   []checkItem
+	checkIdx int
+	checkRow row
+
+	// Confirmação genérica (modeConfirm).
+	confirmText string
+	onConfirm   func(Model) (Model, tea.Cmd)
+
+	// Diff antes de salvar (modeDiff).
+	diff       []diffLine
+	diffScroll int
+	pending    []byte
+}
+
+type checkItem struct {
+	name string
+	on   bool
 }
 
 // New abre o arquivo de configuração em path.
-func New(path string, standalone bool) Model {
-	m := Model{path: config.ExpandPath(path), standalone: standalone, width: 100, height: 30}
+func New(path string, opts Options) Model {
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.CharLimit = 1024
+	// Cursor fixo: piscar exige repassar as mensagens de timer do cursor, e a
+	// TUI de monitoramento só encaminha teclas para este modo.
+	ti.Cursor.SetMode(cursor.CursorStatic)
+	m := Model{path: config.ExpandPath(path), opts: opts, width: 100, height: 30, input: ti}
 	return m.reload()
 }
 
-// reload relê o arquivo do disco, mantendo a seleção quando possível.
+// Dirty informa se há alterações não salvas.
+func (m Model) Dirty() bool {
+	return m.doc != nil && m.doc.dirty()
+}
+
+// reload relê o arquivo do disco, descartando o rascunho e mantendo a
+// seleção quando possível.
 func (m Model) reload() Model {
+	doc, err := loadDocument(m.path)
+	m.doc, m.fatal = doc, err
+	m.undo = nil
+	m.mode = modeBrowse
+	if err != nil {
+		m.nav, m.rows = nil, nil
+		return m
+	}
+	return m.rebuild()
+}
+
+// rebuild recalcula navegação e formulário a partir do rascunho, mantendo o
+// item e a linha selecionados.
+func (m Model) rebuild() Model {
 	prev := ""
 	if m.navIdx < len(m.nav) {
 		prev = m.nav[m.navIdx].path.String()
 	}
-
-	doc, err := loadDocument(m.path)
-	m.doc, m.fatal = doc, err
-	m.nav, m.rows = nil, nil
-	if err != nil {
-		return m
-	}
-
-	m.nav = doc.navItems()
-	m.navIdx = 0
+	m.nav = m.doc.navItems()
+	idx := clamp(m.navIdx, 0, len(m.nav)-1)
 	for i, it := range m.nav {
 		if it.path.String() == prev {
-			m.navIdx = i
+			idx = i
 		}
 	}
-	return m.selectItem(m.navIdx)
+	m.navIdx = idx
+	m.rows = m.doc.rows(m.nav[idx])
+	m.rowIdx = clamp(m.rowIdx, 0, maxInt(len(m.rows)-1, 0))
+	return m
 }
 
 func (m Model) selectItem(i int) Model {
@@ -79,47 +170,113 @@ func (m Model) selectItem(i int) Model {
 	}
 	m.navIdx = i
 	m.rows = m.doc.rows(m.nav[i])
-	if m.rowIdx >= len(m.rows) {
-		m.rowIdx = 0
+	m.rowIdx = 0
+	return m
+}
+
+// selectPath leva a seleção ao item de navegação em navPath e, se possível,
+// à linha em rowPath.
+func (m Model) selectPath(navPath, rowPath config.NodePath) Model {
+	for i, it := range m.nav {
+		if it.path.String() != navPath.String() {
+			continue
+		}
+		m = m.selectItem(i)
+		for j, r := range m.rows {
+			if rowPath != nil && hasPrefix(rowPath, r.path) {
+				m.rowIdx = j
+				m.focus = focusForm
+			}
+		}
+		return m
 	}
+	return m
+}
+
+func (m Model) say(text string) Model {
+	m.message, m.messageErr = text, false
+	return m
+}
+
+func (m Model) fail(text string) Model {
+	m.message, m.messageErr = text, true
 	return m
 }
 
 // Init satisfaz tea.Model.
 func (m Model) Init() tea.Cmd { return nil }
 
-// Update processa teclas e redimensionamento.
+// Update processa teclas, redimensionamento e o resultado do reload.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		return m, nil
+	case reloadDoneMsg:
+		return m.handleReloadDone(msg), nil
 	case tea.KeyMsg:
-		return m.handleKey(msg)
+		if msg.String() != "ctrl+c" || m.mode == modeBrowse {
+			m.message = ""
+		}
+		switch m.mode {
+		case modeInput:
+			return m.handleInputKey(msg)
+		case modeChecklist:
+			return m.handleChecklistKey(msg)
+		case modeConfirm:
+			return m.handleConfirmKey(msg)
+		case modeDiff:
+			return m.handleDiffKey(msg)
+		case modeConflict:
+			return m.handleConflictKey(msg)
+		}
+		return m.handleBrowseKey(msg)
 	}
 	return m, nil
 }
 
-func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	m.message = ""
+// leave sai do modo (encerra o programa ou volta ao monitoramento).
+func (m Model) leave() (Model, tea.Cmd) {
+	if m.opts.Standalone {
+		return m, tea.Quit
+	}
+	return m, func() tea.Msg { return CloseMsg{} }
+}
+
+// guardDirty executa action direto se não houver alterações; senão pede
+// confirmação para descartá-las.
+func (m Model) guardDirty(question string, action func(Model) (Model, tea.Cmd)) (Model, tea.Cmd) {
+	if !m.Dirty() {
+		return action(m)
+	}
+	return m.ask(question+" As alterações não salvas serão perdidas.", action), nil
+}
+
+func (m Model) ask(question string, action func(Model) (Model, tea.Cmd)) Model {
+	m.mode = modeConfirm
+	m.confirmText = question
+	m.onConfirm = action
+	return m
+}
+
+func (m Model) handleBrowseKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c", "q":
-		return m, tea.Quit
+		return m.guardDirty("Sair?", func(m Model) (Model, tea.Cmd) { return m, tea.Quit })
 	case "esc":
 		if m.focus == focusForm {
 			m.focus = focusNav
 			return m, nil
 		}
-		if m.standalone {
-			return m, tea.Quit
-		}
-		return m, func() tea.Msg { return CloseMsg{} }
+		return m.guardDirty("Sair do modo Configuração?", Model.leave)
 	case "r":
-		m = m.reload()
-		if m.fatal == nil {
-			m.message = "arquivo relido do disco"
-		}
-		return m, nil
+		return m.guardDirty("Reler o arquivo do disco?", func(m Model) (Model, tea.Cmd) {
+			m = m.reload()
+			if m.fatal == nil {
+				m = m.say("arquivo relido do disco")
+			}
+			return m, nil
+		})
 	}
 
 	if m.fatal != nil {
@@ -127,28 +284,79 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.String() {
+	case "w", "ctrl+s":
+		return m.startSave()
+	case "u", "ctrl+z":
+		return m.undoLast(), nil
 	case "tab", "shift+tab":
 		if m.focus == focusNav && len(m.rows) > 0 {
 			m.focus = focusForm
 		} else {
 			m.focus = focusNav
 		}
+		return m, nil
+	case "up", "k":
+		return m.move(-1), nil
+	case "down", "j":
+		return m.move(1), nil
+	case "home", "g":
+		return m.move(-len(m.nav) - len(m.rows)), nil
+	case "end", "G":
+		return m.move(len(m.nav) + len(m.rows)), nil
+	}
+
+	if m.focus == focusNav {
+		return m.handleNavKey(msg)
+	}
+	return m.handleFormKey(msg)
+}
+
+func (m Model) handleNavKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	it := m.nav[m.navIdx]
+	switch msg.String() {
 	case "enter", "right", "l":
-		if m.focus == focusNav && len(m.rows) > 0 {
+		if it.kind == itemNewWatcher {
+			return m.startNewWatcher(), nil
+		}
+		if len(m.rows) > 0 {
 			m.focus = focusForm
-		} else if m.focus == focusForm {
-			m.message = "edição chega na próxima versão; por ora a tela é somente leitura"
+		}
+	case "n":
+		if it.kind == itemWatcher || it.kind == itemWatchersHeader || it.kind == itemNewWatcher {
+			return m.startNewWatcher(), nil
+		}
+	case "d", "delete":
+		if it.kind == itemWatcher {
+			return m.askDeleteWatcher(it), nil
+		}
+	}
+	return m, nil
+}
+
+func (m Model) handleFormKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if len(m.rows) == 0 {
+		return m, nil
+	}
+	r := m.rows[m.rowIdx]
+	switch msg.String() {
+	case "enter":
+		return m.activate(r), nil
+	case " ":
+		if r.field != nil && r.field.Kind == config.KindBool {
+			return m.toggleBool(r), nil
+		}
+		return m.activate(r), nil
+	case "right", "l":
+		if r.field != nil && r.field.Kind == config.KindChoice {
+			return m.cycleChoice(r, 1), nil
 		}
 	case "left", "h":
+		if r.field != nil && r.field.Kind == config.KindChoice {
+			return m.cycleChoice(r, -1), nil
+		}
 		m.focus = focusNav
-	case "up", "k":
-		m = m.move(-1)
-	case "down", "j":
-		m = m.move(1)
-	case "home", "g":
-		m = m.move(-len(m.nav) - len(m.rows))
-	case "end", "G":
-		m = m.move(len(m.nav) + len(m.rows))
+	case "x", "backspace", "delete":
+		return m.resetToDefault(r), nil
 	}
 	return m, nil
 }
@@ -158,8 +366,24 @@ func (m Model) move(delta int) Model {
 		m.rowIdx = clamp(m.rowIdx+delta, 0, len(m.rows)-1)
 		return m
 	}
-	m.rowIdx = 0
 	return m.selectItem(clamp(m.navIdx+delta, 0, len(m.nav)-1))
+}
+
+func (m Model) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch strings.ToLower(msg.String()) {
+	case "s", "y", "enter":
+		m.mode = modeBrowse
+		action := m.onConfirm
+		m.onConfirm = nil
+		return action(m)
+	case "n", "esc":
+		m.mode = modeBrowse
+		m.onConfirm = nil
+	case "ctrl+c":
+		// Segundo Ctrl+C sai de vez, sem perguntar de novo.
+		return m, tea.Quit
+	}
+	return m, nil
 }
 
 func clamp(v, lo, hi int) int {
@@ -170,251 +394,6 @@ func clamp(v, lo, hi int) int {
 		v = lo
 	}
 	return v
-}
-
-var (
-	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15"))
-	headerStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
-	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	selectStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("237"))
-	okStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
-	warnStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
-	errorStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
-	borderStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-)
-
-// View desenha o modo Configuração.
-func (m Model) View() string {
-	const title, mode = "WatchFlow · Configuração", "somente leitura"
-	pathRoom := m.width - lipgloss.Width(title) - lipgloss.Width(mode) - 4
-	header := titleStyle.Render(title) + "  " + dimStyle.Render(truncateLeft(m.path, pathRoom)) +
-		"  " + dimStyle.Render(mode)
-
-	if m.fatal != nil {
-		return header + "\n\n" + errorStyle.Render("✗ "+m.fatal.Error()) + "\n\n" +
-			dimStyle.Render("Corrija o arquivo e aperte r para reler · Esc sair")
-	}
-
-	footer := m.renderFooter()
-	bodyHeight := m.height - 2 - lipgloss.Height(footer)
-	if bodyHeight < 5 {
-		bodyHeight = 5
-	}
-
-	nav := m.renderNav(bodyHeight)
-	sep := borderStyle.Render(strings.TrimSuffix(strings.Repeat("│\n", bodyHeight), "\n"))
-	form := m.renderForm(maxInt(m.width-navWidth-3, 20), bodyHeight)
-	body := lipgloss.JoinHorizontal(lipgloss.Top, nav, sep+" ", form)
-
-	return header + "\n" + body + "\n" + footer
-}
-
-func (m Model) renderNav(height int) string {
-	lines := make([]string, 0, len(m.nav))
-	for i, it := range m.nav {
-		prefix := "▸ "
-		if it.indent {
-			prefix = "    "
-		}
-		label := prefix + it.label
-		if m.doc.hasWarning(it.path) {
-			label += " ⚠"
-		}
-		label = truncate(label, navWidth-1)
-		switch {
-		case i == m.navIdx && m.focus == focusNav:
-			label = selectStyle.Render(pad(label, navWidth-1))
-		case i == m.navIdx:
-			label = headerStyle.Render(label)
-		case !it.indent:
-			label = titleStyle.Render(label)
-		}
-		lines = append(lines, label)
-	}
-	lines = window(lines, m.navIdx, height)
-	return lipgloss.NewStyle().Width(navWidth).Render(strings.Join(lines, "\n"))
-}
-
-func (m Model) renderForm(width, height int) string {
-	if len(m.nav) == 0 {
-		return ""
-	}
-	it := m.nav[m.navIdx]
-	lines := []string{headerStyle.Render(it.title()), ""}
-
-	labelW := 0
-	for _, r := range m.rows {
-		labelW = maxInt(labelW, lipgloss.Width(r.label))
-	}
-	labelW = minInt(labelW, 22)
-
-	formLines := make([]string, 0, len(m.rows))
-	for i, r := range m.rows {
-		marker := "  "
-		if i == m.rowIdx && m.focus == focusForm {
-			marker = "› "
-		}
-		badge := ""
-		switch {
-		case r.problem != "":
-			badge = errorStyle.Render("✗")
-		case r.badge != "" && r.badgeWarn:
-			badge = warnStyle.Render(r.badge)
-		case r.badge != "":
-			badge = okStyle.Render(r.badge)
-		}
-
-		// Trunca o texto puro antes de aplicar estilo: cortar uma string já
-		// estilizada partiria as sequências de escape ANSI.
-		prefix := marker + pad(truncate(r.label, labelW), labelW) + "  "
-		value := r.value
-		if r.isDefault {
-			value += " (padrão)"
-		}
-		value = truncate(value, width-lipgloss.Width(badge)-2-lipgloss.Width(prefix))
-		if r.isDefault && !(i == m.rowIdx && m.focus == focusForm) {
-			value = dimStyle.Render(value)
-		}
-		line := prefix + value
-		if badge != "" {
-			line = pad(line, width-lipgloss.Width(badge)-1) + " " + badge
-		}
-		if i == m.rowIdx && m.focus == focusForm {
-			line = selectStyle.Render(line)
-		}
-		formLines = append(formLines, line)
-	}
-
-	// Reserva espaço para a ajuda do campo sob o cursor.
-	help := m.currentHelp(width)
-	avail := height - len(lines) - len(help) - 1
-	formLines = window(formLines, m.rowIdx, maxInt(avail, 1))
-	lines = append(lines, formLines...)
-	if len(help) > 0 {
-		lines = append(lines, "")
-		lines = append(lines, help...)
-	}
-	if len(lines) > height {
-		lines = lines[:height]
-	}
-	return strings.Join(lines, "\n")
-}
-
-// currentHelp devolve a ajuda e o problema da linha selecionada, quebrados na
-// largura do formulário.
-func (m Model) currentHelp(width int) []string {
-	if len(m.rows) == 0 || m.focus != focusForm {
-		return nil
-	}
-	r := m.rows[m.rowIdx]
-	var out []string
-	if r.problem != "" {
-		for _, l := range wrap("✗ "+r.problem, width-2) {
-			out = append(out, "  "+errorStyle.Render(l))
-		}
-	}
-	for _, l := range wrap(r.help, width-2) {
-		out = append(out, "  "+dimStyle.Render(l))
-	}
-	return out
-}
-
-func (m Model) renderFooter() string {
-	var lines []string
-	sep := borderStyle.Render(strings.Repeat("─", maxInt(m.width, 10)))
-	lines = append(lines, sep)
-
-	if m.doc.loadErr != nil {
-		for _, l := range wrap("✗ "+m.doc.loadErr.Error(), m.width) {
-			lines = append(lines, errorStyle.Render(l))
-		}
-	}
-
-	var selected config.NodePath
-	if len(m.nav) > 0 {
-		selected = m.nav[m.navIdx].path
-	}
-	warnings := m.doc.sortedWarnings(selected)
-	const maxWarnings = 3
-	for i, w := range warnings {
-		if i == maxWarnings {
-			lines = append(lines, dimStyle.Render(fmt.Sprintf("  … e mais %d aviso(s); veja 'watchflow config validate --lint'", len(warnings)-maxWarnings)))
-			break
-		}
-		for _, l := range wrap("⚠ "+w.text, m.width) {
-			lines = append(lines, warnStyle.Render(l))
-		}
-	}
-	if m.doc.loadErr == nil && len(warnings) == 0 {
-		lines = append(lines, okStyle.Render("✓ configuração válida, sem avisos"))
-	}
-
-	keys := "Tab foco · ↑↓ navegar · r reler · Esc "
-	if m.standalone {
-		keys += "sair"
-	} else {
-		keys += "voltar ao monitoramento"
-	}
-	if m.message != "" {
-		keys = m.message + "  ·  " + keys
-	}
-	lines = append(lines, dimStyle.Render(keys))
-	return strings.Join(lines, "\n")
-}
-
-// window recorta lines para no máximo height linhas mantendo cursor visível.
-func window(lines []string, cursor, height int) []string {
-	if len(lines) <= height {
-		return lines
-	}
-	start := clamp(cursor-height/2, 0, len(lines)-height)
-	return lines[start : start+height]
-}
-
-func wrap(s string, width int) []string {
-	if s == "" {
-		return nil
-	}
-	if width < 10 {
-		width = 10
-	}
-	var out []string
-	var cur strings.Builder
-	for _, word := range strings.Fields(s) {
-		if cur.Len() > 0 && lipgloss.Width(cur.String())+1+lipgloss.Width(word) > width {
-			out = append(out, cur.String())
-			cur.Reset()
-		}
-		if cur.Len() > 0 {
-			cur.WriteByte(' ')
-		}
-		cur.WriteString(word)
-	}
-	if cur.Len() > 0 {
-		out = append(out, cur.String())
-	}
-	return out
-}
-
-func truncate(s string, max int) string {
-	if max <= 1 {
-		return ""
-	}
-	if lipgloss.Width(s) <= max {
-		return s
-	}
-	r := []rune(s)
-	for len(r) > 0 && lipgloss.Width(string(r))+1 > max {
-		r = r[:len(r)-1]
-	}
-	return string(r) + "…"
-}
-
-func pad(s string, width int) string {
-	if w := lipgloss.Width(s); w < width {
-		return s + strings.Repeat(" ", width-w)
-	}
-	return s
 }
 
 func maxInt(a, b int) int {
@@ -429,20 +408,4 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
-}
-
-// truncateLeft corta o começo de s, preservando o final (útil para caminhos,
-// em que o nome do arquivo é a parte que interessa).
-func truncateLeft(s string, max int) string {
-	if max <= 1 {
-		return ""
-	}
-	if lipgloss.Width(s) <= max {
-		return s
-	}
-	r := []rune(s)
-	for len(r) > 0 && lipgloss.Width(string(r))+1 > max {
-		r = r[1:]
-	}
-	return "…" + string(r)
 }

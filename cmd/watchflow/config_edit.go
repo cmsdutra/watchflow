@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/watchflow/watchflow/internal/config"
+	"github.com/watchflow/watchflow/internal/ipc"
 	"github.com/watchflow/watchflow/internal/tui/configedit"
 )
 
@@ -17,18 +18,28 @@ var configEditCmd = &cobra.Command{
 	Long: `Abre o modo Configuração da TUI direto, sem o painel de monitoramento.
 É o mesmo modo da tecla c em 'watchflow tui'.
 
-Lê o arquivo local e não precisa do daemon. Mostra cada opção com o valor
+Edita o arquivo local e não precisa do daemon. Mostra cada opção com o valor
 efetivo (inclusive os padrões omitidos), a ajuda do campo, a situação das
 pastas vigiadas (existe, é repositório Git, tem remoto) e os mesmos avisos de
-'watchflow config validate --lint'.
+'watchflow config validate --lint', recalculados a cada alteração.
 
-Nesta versão a tela é somente leitura.
+Ao salvar (w), o rascunho é validado com as regras do daemon, o diff aparece
+para confirmação, o arquivo anterior fica em config.yaml.bak e, se o daemon
+estiver no ar, a configuração é recarregada. Se o arquivo tiver mudado no
+disco desde que foi aberto, a tela avisa antes de sobrescrever.
 
 Atalhos:
-  Tab        alterna entre navegação e formulário
-  ↑ / ↓      navega
-  r          relê o arquivo do disco
-  Esc / q    sai`,
+  Tab          alterna entre navegação e formulário
+  ↑ / ↓        navega
+  ⏎            edita o campo (texto, duração, número) ou abre a lista de pipelines
+  Espaço       alterna um booleano
+  ← / →        percorre as opções de um campo de escolha
+  x            volta o campo ao padrão
+  n / d        cria / remove um watcher (na navegação)
+  w            salva
+  u            desfaz a última alteração
+  r            relê o arquivo do disco
+  Esc / q      sai (pede confirmação se houver alterações)`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if !isTerminal(os.Stdout) {
@@ -40,7 +51,11 @@ Atalhos:
 			return fmt.Errorf("arquivo de configuração não encontrado em '%s'", config.ExpandPath(path))
 		}
 
-		program := tea.NewProgram(configedit.New(path, true), tea.WithAltScreen())
+		model := configedit.New(path, configedit.Options{
+			Standalone: true,
+			Reloader:   ipc.NewClient(resolveSocketPath()),
+		})
+		program := tea.NewProgram(model, tea.WithAltScreen())
 		if _, err := program.Run(); err != nil {
 			return fmt.Errorf("falha ao executar a interface: %w", err)
 		}

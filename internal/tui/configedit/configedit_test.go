@@ -85,12 +85,12 @@ func navLabels(m Model) []string {
 
 func TestNavigationListsSectionsWatchersAndPipelines(t *testing.T) {
 	path, _ := writeConfig(t, validBody)
-	m := New(path, true)
+	m := New(path, Options{Standalone: true})
 	if m.fatal != nil || m.doc.loadErr != nil {
 		t.Fatalf("falha ao abrir: %v / %v", m.fatal, m.doc.loadErr)
 	}
 	got := strings.Join(navLabels(m), ",")
-	want := "Daemon,Notificações,Watchers,a,b,Pipelines,a-to-b,b-to-a,sobrando"
+	want := "Daemon,Notificações,Watchers,a,b,+ novo watcher,Pipelines,a-to-b,b-to-a,sobrando"
 	if got != want {
 		t.Fatalf("navegação = %s\n esperava %s", got, want)
 	}
@@ -98,7 +98,7 @@ func TestNavigationListsSectionsWatchersAndPipelines(t *testing.T) {
 
 func TestWarningsMarkBothMirrorEndsAndUnusedPipeline(t *testing.T) {
 	path, _ := writeConfig(t, validBody)
-	m := New(path, true)
+	m := New(path, Options{Standalone: true})
 	for _, it := range m.nav {
 		marked := m.doc.hasWarning(it.path)
 		wantMarked := it.label == "a-to-b" || it.label == "b-to-a" || it.label == "sobrando" || it.label == "Pipelines"
@@ -114,7 +114,7 @@ func TestWarningsMarkBothMirrorEndsAndUnusedPipeline(t *testing.T) {
 
 func TestWatcherFormShowsValuesDefaultsAndPathBadge(t *testing.T) {
 	path, _ := writeConfig(t, validBody)
-	m := New(path, true)
+	m := New(path, Options{Standalone: true})
 	next, _ := press(t, m, keyDown, keyDown, keyDown) // Watchers → a
 	m = next.(Model)
 	if m.nav[m.navIdx].label != "a" {
@@ -156,7 +156,7 @@ pipelines:
       - action: "git.push"
         params: {remote: "origin", forca: true}
 `)
-	m := New(path, true)
+	m := New(path, Options{Standalone: true})
 	if m.doc.loadErr == nil {
 		t.Fatal("a configuração deveria reprovar na validação do daemon")
 	}
@@ -196,7 +196,7 @@ pipelines:
 
 func TestSyntaxErrorIsShownAndEscQuitsStandalone(t *testing.T) {
 	path, _ := writeConfig(t, "version: [1\n")
-	m := New(path, true)
+	m := New(path, Options{Standalone: true})
 	if m.fatal == nil || !strings.Contains(m.View(), "sintaxe YAML inválida") {
 		t.Fatalf("esperava erro de sintaxe na tela:\n%s", m.View())
 	}
@@ -211,7 +211,7 @@ func TestSyntaxErrorIsShownAndEscQuitsStandalone(t *testing.T) {
 
 func TestEscReturnsFromFormThenClosesEmbedded(t *testing.T) {
 	path, _ := writeConfig(t, validBody)
-	var m tea.Model = New(path, false)
+	var m tea.Model = New(path, Options{})
 	m, _ = press(t, m, keyTab)
 	if m.(Model).focus != focusForm {
 		t.Fatal("Tab deveria levar o foco ao formulário")
@@ -231,7 +231,7 @@ func TestEscReturnsFromFormThenClosesEmbedded(t *testing.T) {
 
 func TestReloadPicksUpChangesAndKeepsSelection(t *testing.T) {
 	path, dir := writeConfig(t, validBody)
-	var m tea.Model = New(path, true)
+	var m tea.Model = New(path, Options{Standalone: true})
 	m, _ = press(t, m, keyDown, keyDown, keyDown, keyDown) // watcher b
 	if got := m.(Model).nav[m.(Model).navIdx].label; got != "b" {
 		t.Fatalf("selecionado = %s", got)
@@ -253,7 +253,7 @@ func TestReloadPicksUpChangesAndKeepsSelection(t *testing.T) {
 
 func TestViewFitsWidth(t *testing.T) {
 	path, _ := writeConfig(t, validBody)
-	var m tea.Model = New(path, true)
+	var m tea.Model = New(path, Options{Standalone: true})
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
 	for i := 0; i < len(m.(Model).nav); i++ {
 		m, _ = press(t, m, keyDown)

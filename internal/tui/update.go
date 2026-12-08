@@ -69,6 +69,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.refreshAll()
 	}
 
+	// Mensagens que o monitoramento não conhece vêm do modo Configuração
+	// (ex.: a resposta do reload depois de salvar).
+	if m.configMode != nil {
+		return m.updateConfigModeCmd(msg)
+	}
 	return m, nil
 }
 
@@ -105,7 +110,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.configPath == "" {
 			return m.withFeedback("caminho do config.yaml desconhecido", feedbackError), nil
 		}
-		cm := configedit.New(m.configPath, false)
+		// O cliente do daemon recarrega a configuração depois de salvar,
+		// quando implementa Reload (o ipc.Client implementa).
+		opts := configedit.Options{}
+		if r, ok := m.client.(configedit.Reloader); ok {
+			opts.Reloader = r
+		}
+		cm := configedit.New(m.configPath, opts)
 		m.configMode = &cm
 		return m.updateConfigMode(tea.WindowSizeMsg{Width: m.width, Height: m.height}), nil
 
