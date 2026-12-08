@@ -82,7 +82,7 @@ func Setup(opts Options) (io.Closer, error) {
 		writers = append(writers, io.Discard)
 	}
 
-	var out io.Writer = writers[0]
+	out := writers[0]
 	if len(writers) > 1 {
 		out = io.MultiWriter(writers...)
 	}

@@ -117,7 +117,8 @@ func (m Model) commitListItem(value string) Model {
 	}
 	items := m.listItems()
 	for i, it := range items {
-		duplicate := it == value && !(m.inputPurpose == inputListEdit && i == m.listIdx)
+		editingThis := m.inputPurpose == inputListEdit && i == m.listIdx
+		duplicate := it == value && !editingThis
 		if duplicate {
 			m.inputErr = fmt.Sprintf("'%s' já está na lista", value)
 			return m

@@ -153,12 +153,12 @@ func (m Model) renderJobs() string {
 			detail = "agendado para " + j.ScheduledFor
 		}
 
-		b.WriteString(fmt.Sprintf("  %-14s %-14s %s %-6s %s\n",
+		fmt.Fprintf(&b, "  %-14s %-14s %s %-6s %s\n",
 			truncate(j.PipelineName, 14),
 			truncate(j.WatcherID, 14),
 			jobStatusStyle(j.Status).Render(fmt.Sprintf("%-10s", j.Status)),
 			fmt.Sprintf("%d/%d", j.RetryCount, j.MaxRetries),
-			dimStyle.Render(truncate(detail, maxInt(10, m.contentWidth()-52)))))
+			dimStyle.Render(truncate(detail, maxInt(10, m.contentWidth()-52))))
 	}
 
 	return b.String()
