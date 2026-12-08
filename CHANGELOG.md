@@ -8,6 +8,10 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+---
+
+## [0.4.0] - 2026-12-08
+
 #### Adicionado
 - **`watchflow config validate --lint`:** aponta pipelines que nenhum watcher usa, passos fora da ordem segura (`git.add` antes de `git.check_locks`, `git.push` antes de `git.safe_sync`) e pares de espelho (`mirror.sync` de ida e volta) com `include`, `exclude`, `direction`, `delete`, `prune_empty_dirs` ou `only_on_local_changes` diferentes em cada ponta. Os avisos não mudam o código de saída.
 - **Modo Configuração da TUI (somente leitura):** a tecla `c` em `watchflow tui`, ou o comando `watchflow config edit`, abre o `config.yaml` em tela cheia com navegação por seção, watcher e pipeline. Cada opção aparece com o valor efetivo (inclusive padrões omitidos), a ajuda do campo e o erro de validação, se houver. O caminho de cada watcher mostra se a pasta existe, é repositório Git e tem remoto. Os avisos do lint marcam os itens afetados. Chaves e ações desconhecidas aparecem como YAML cru. Não exige o daemon.
@@ -82,7 +86,8 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 #### Corrigido
 - Retenção e truncamento do WAL do SQLite no encerramento gracioso, contenção entre workers, tratamento de disputa de ref remoto como falha transitória e proteção contra perda de arquivos criados em subdiretórios recém-criados.
 
-[Não lançado]: https://github.com/cmsdutra/watchflow/compare/v0.3.1...HEAD
+[Não lançado]: https://github.com/cmsdutra/watchflow/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/cmsdutra/watchflow/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/cmsdutra/watchflow/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/cmsdutra/watchflow/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/cmsdutra/watchflow/compare/v0.2.1...v0.2.2
