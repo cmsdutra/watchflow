@@ -49,6 +49,9 @@ func runReload(cmd *cobra.Command, _ []string) error {
 	report("+", res.WatchersAdded)
 	report("-", res.WatchersRemoved)
 	report("~", res.WatchersUpdated)
+	report("+ pipeline", res.PipelinesAdded)
+	report("- pipeline", res.PipelinesRemoved)
+	report("~ pipeline", res.PipelinesUpdated)
 
 	for _, w := range res.Warnings {
 		_, _ = fmt.Fprintf(out, "\n  ⚠ %s\n", w)

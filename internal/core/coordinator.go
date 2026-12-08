@@ -1173,6 +1173,8 @@ func (c *Coordinator) Reload(_ context.Context) (*ipc.ReloadResponse, error) {
 	}
 
 	// 4. Pipelines e notificações valem para todos os jobs seguintes
+	res.PipelinesAdded, res.PipelinesRemoved, res.PipelinesUpdated = pipelinesDiff(oldCfg.Pipelines, newCfg.Pipelines)
+	res.NotificationsChanged = !reflect.DeepEqual(oldCfg.Notifications, newCfg.Notifications)
 	c.runner.UpdateConfig(newCfg)
 
 	c.mu.Lock()
@@ -1190,16 +1192,61 @@ func (c *Coordinator) Reload(_ context.Context) (*ipc.ReloadResponse, error) {
 	sort.Strings(res.WatchersRemoved)
 	sort.Strings(res.WatchersUpdated)
 
-	res.Message = fmt.Sprintf("configuração recarregada (%d adicionado(s), %d removido(s), %d atualizado(s))",
-		len(res.WatchersAdded), len(res.WatchersRemoved), len(res.WatchersUpdated))
+	res.Message = reloadMessage(res)
 
 	c.log.Info("configuração recarregada",
 		slog.Int("adicionados", len(res.WatchersAdded)),
 		slog.Int("removidos", len(res.WatchersRemoved)),
 		slog.Int("atualizados", len(res.WatchersUpdated)),
+		slog.Int("pipelines_adicionados", len(res.PipelinesAdded)),
+		slog.Int("pipelines_removidos", len(res.PipelinesRemoved)),
+		slog.Int("pipelines_alterados", len(res.PipelinesUpdated)),
+		slog.Bool("notificacoes_alteradas", res.NotificationsChanged),
 		slog.Int("requer_reinicio", len(res.NeedsRestart)))
 
 	return res, nil
+}
+
+// pipelinesDiff compara as definições de pipeline e devolve, em ordem
+// alfabética, os nomes adicionados, removidos e alterados.
+func pipelinesDiff(oldP, newP map[string]config.Pipeline) (added, removed, updated []string) {
+	for name, np := range newP {
+		op, existed := oldP[name]
+		switch {
+		case !existed:
+			added = append(added, name)
+		case !reflect.DeepEqual(op, np):
+			updated = append(updated, name)
+		}
+	}
+	for name := range oldP {
+		if _, kept := newP[name]; !kept {
+			removed = append(removed, name)
+		}
+	}
+	sort.Strings(added)
+	sort.Strings(removed)
+	sort.Strings(updated)
+	return added, removed, updated
+}
+
+// reloadMessage resume a recarga numa linha. Sem nenhuma diferença, diz isso
+// explicitamente, para não confundir com uma mudança que só afetou pipelines.
+func reloadMessage(res *ipc.ReloadResponse) string {
+	watchers := len(res.WatchersAdded) + len(res.WatchersRemoved) + len(res.WatchersUpdated)
+	pipelines := len(res.PipelinesAdded) + len(res.PipelinesRemoved) + len(res.PipelinesUpdated)
+	if watchers == 0 && pipelines == 0 && !res.NotificationsChanged && len(res.NeedsRestart) == 0 {
+		return "configuração recarregada: nenhuma alteração"
+	}
+
+	msg := fmt.Sprintf("configuração recarregada (watchers: %d adicionado(s), %d removido(s), %d atualizado(s); "+
+		"pipelines: %d adicionado(s), %d removido(s), %d alterado(s)",
+		len(res.WatchersAdded), len(res.WatchersRemoved), len(res.WatchersUpdated),
+		len(res.PipelinesAdded), len(res.PipelinesRemoved), len(res.PipelinesUpdated))
+	if res.NotificationsChanged {
+		msg += "; notificações alteradas"
+	}
+	return msg + ")"
 }
 
 // watchersByName indexa apenas os watchers habilitados: desabilitar um watcher

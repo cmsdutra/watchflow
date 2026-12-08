@@ -235,3 +235,89 @@ func TestReloadWithoutConfigPathFails(t *testing.T) {
 		t.Error("esperava erro quando o caminho da configuração é desconhecido")
 	}
 }
+
+// pipelineYAML monta uma configuração com um watcher e dois pipelines, em que
+// o passo git.commit de 'sync' usa a mensagem msg.
+func pipelineYAML(base, repo, msg string) string {
+	return daemonYAML(base, "  - {name: vault, path: \""+yamlPath(repo)+"\", debounce: 300ms, max_wait: 1s, pipelines: [sync]}\n") +
+		"pipelines:\n" +
+		"  sync:\n    steps:\n      - action: git.add\n      - action: git.commit\n        params: {message: \"" + msg + "\"}\n" +
+		"  extra:\n    steps:\n      - action: git.add\n"
+}
+
+// TestReloadReportsPipelineOnlyChanges cobre a issue #12: mudar só a definição
+// de um pipeline precisa aparecer na resposta e na mensagem.
+func TestReloadReportsPipelineOnlyChanges(t *testing.T) {
+	base := t.TempDir()
+	repo := fakeRepo(t, base, "R")
+
+	coord, cfgPath, cleanup := setupReloadDaemon(t, pipelineYAML(base, repo, "v1"))
+	defer cleanup()
+
+	// Altera 'sync', remove 'extra' e acrescenta 'novo'.
+	changed := daemonYAML(base, "  - {name: vault, path: \""+yamlPath(repo)+"\", debounce: 300ms, max_wait: 1s, pipelines: [sync]}\n") +
+		"pipelines:\n" +
+		"  sync:\n    steps:\n      - action: git.add\n      - action: git.commit\n        params: {message: \"v2\"}\n" +
+		"  novo:\n    steps:\n      - action: git.add\n"
+	if err := os.WriteFile(cfgPath, []byte(changed), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := coord.Reload(context.Background())
+	if err != nil {
+		t.Fatalf("reload falhou: %v", err)
+	}
+	if len(res.WatchersUpdated) != 0 {
+		t.Errorf("nenhum watcher deveria ser reiniciado, obteve %v", res.WatchersUpdated)
+	}
+	if strings.Join(res.PipelinesUpdated, ",") != "sync" ||
+		strings.Join(res.PipelinesAdded, ",") != "novo" ||
+		strings.Join(res.PipelinesRemoved, ",") != "extra" {
+		t.Errorf("diff de pipelines inesperado: +%v -%v ~%v", res.PipelinesAdded, res.PipelinesRemoved, res.PipelinesUpdated)
+	}
+	if !strings.Contains(res.Message, "pipelines: 1 adicionado(s), 1 removido(s), 1 alterado(s)") {
+		t.Errorf("mensagem não cita os pipelines: %q", res.Message)
+	}
+	if res.NotificationsChanged {
+		t.Error("notificações não mudaram")
+	}
+}
+
+func TestReloadWithoutChangesSaysSo(t *testing.T) {
+	base := t.TempDir()
+	repo := fakeRepo(t, base, "R")
+	yaml := pipelineYAML(base, repo, "v1")
+
+	coord, _, cleanup := setupReloadDaemon(t, yaml)
+	defer cleanup()
+
+	res, err := coord.Reload(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Message != "configuração recarregada: nenhuma alteração" {
+		t.Errorf("mensagem = %q", res.Message)
+	}
+}
+
+func TestReloadReportsNotificationChanges(t *testing.T) {
+	base := t.TempDir()
+	repo := fakeRepo(t, base, "R")
+	yaml := pipelineYAML(base, repo, "v1")
+
+	coord, cfgPath, cleanup := setupReloadDaemon(t, yaml)
+	defer cleanup()
+
+	changed := strings.Replace(yaml, "on_error: false", "on_error: true", 1)
+	changed = strings.Replace(changed, "enabled: false", "enabled: true", 1)
+	if err := os.WriteFile(cfgPath, []byte(changed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := coord.Reload(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.NotificationsChanged || !strings.Contains(res.Message, "notificações alteradas") {
+		t.Errorf("mudança de notificações não reportada: %+v", res)
+	}
+}

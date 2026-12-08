@@ -8,6 +8,9 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+#### Corrigido
+- **`watchflow reload` omitia pipelines alterados (#12):** mudar só a definição de um pipeline (por exemplo, o `include` de um `mirror.sync`) era aplicado, mas a mensagem dizia `0 atualizado(s)`. A resposta agora lista os pipelines adicionados, removidos e alterados, indica se as notificações mudaram e diz "nenhuma alteração" quando nada mudou. A CLI mostra os pipelines (`~ pipeline nome`), e o log estruturado `configuração recarregada` ganha os mesmos campos.
+
 ---
 
 ## [0.5.0] - 2026-12-08
