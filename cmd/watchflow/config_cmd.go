@@ -23,6 +23,14 @@ var configCmd = &cobra.Command{
 var configValidateCmd = &cobra.Command{
 	Use:   "validate",
 	Short: "Valida a sintaxe e a consistência semântica de um arquivo de configuração",
+	Long: `Valida o arquivo de configuração com as mesmas regras do daemon.
+
+Com --lint, também aponta o que não impede o daemon de subir mas quase
+sempre é engano: pipelines que nenhum watcher usa, passos fora da ordem
+segura (git.add antes de git.check_locks, git.push antes de git.safe_sync)
+e pares de espelho (mirror.sync de ida e volta) com include, exclude,
+direction, delete, prune_empty_dirs ou only_on_local_changes diferentes em
+cada ponta. Avisos não mudam o código de saída.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		targetFile := cfgFile
 		if targetFile == "" {
@@ -59,6 +67,11 @@ var configValidateCmd = &cobra.Command{
 		// Avisos não invalidam a configuração, mas quase sempre indicam algo que
 		// o usuário não pretendia.
 		warnings := config.RepoWarnings(cfg)
+		if validateLint {
+			for _, w := range config.Lint(cfg) {
+				warnings = append(warnings, w.Message)
+			}
+		}
 		if len(warnings) > 0 {
 			cmd.Println()
 			for _, w := range warnings {
@@ -69,6 +82,8 @@ var configValidateCmd = &cobra.Command{
 		return nil
 	},
 }
+
+var validateLint bool
 
 var (
 	addWatcherDebounce     string
@@ -193,6 +208,8 @@ func reloadAfterConfigEdit(cmd *cobra.Command) {
 }
 
 func init() {
+	configValidateCmd.Flags().BoolVar(&validateLint, "lint", false, "Também aponta pipelines sem uso, passos fora de ordem e pares de espelho divergentes")
+
 	configAddWatcherCmd.Flags().StringVar(&addWatcherDebounce, "debounce", "", "Janela de debounce (padrão: 15s)")
 	configAddWatcherCmd.Flags().StringVar(&addWatcherMaxWait, "max-wait", "", "Teto máximo de espera (padrão: 60s)")
 	configAddWatcherCmd.Flags().StringVar(&addWatcherPullInterval, "pull-interval", "", "Cadência de consulta ao remoto (padrão: "+config.DefaultPullInterval+")")

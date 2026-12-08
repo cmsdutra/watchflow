@@ -228,3 +228,49 @@ func TestConfigRemoveWatcherCommandUnknownName(t *testing.T) {
 		t.Fatal("esperava erro ao remover watcher inexistente")
 	}
 }
+
+func TestConfigValidateLint(t *testing.T) {
+	tempDir := t.TempDir()
+	vaultDir := filepath.Join(tempDir, "vault")
+	if err := os.Mkdir(vaultDir, 0755); err != nil {
+		t.Fatalf("falha ao criar vaultDir: %v", err)
+	}
+
+	cfgPath := filepath.Join(tempDir, "lint.yaml")
+	content := fmt.Sprintf(`
+version: 1
+daemon:
+  state_dir: "%s/state"
+  socket_path: "%s/sock"
+watchers:
+  - name: "v"
+    path: "%s"
+    pipelines: ["usado"]
+pipelines:
+  usado:
+    steps:
+      - action: "git.add"
+  sobrando:
+    steps:
+      - action: "git.add"
+`, yamlPath(tempDir), yamlPath(tempDir), yamlPath(vaultDir))
+	if err := os.WriteFile(cfgPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := executeCommand("config", "validate", "--config", cfgPath)
+	if err != nil {
+		t.Fatalf("validate falhou: %v", err)
+	}
+	if bytes.Contains([]byte(out), []byte("não é usado por nenhum watcher")) {
+		t.Errorf("sem --lint não deveria haver aviso de lint:\n%s", out)
+	}
+
+	out, err = executeCommand("config", "validate", "--lint", "--config", cfgPath)
+	if err != nil {
+		t.Fatalf("avisos de lint não devem falhar o comando: %v", err)
+	}
+	if !bytes.Contains([]byte(out), []byte("pipeline 'sobrando' não é usado por nenhum watcher")) {
+		t.Errorf("aviso de pipeline sem uso ausente:\n%s", out)
+	}
+}
