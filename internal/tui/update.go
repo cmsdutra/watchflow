@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/watchflow/watchflow/internal/ipc"
 	"github.com/watchflow/watchflow/internal/queue"
+	"github.com/watchflow/watchflow/internal/tui/configedit"
 )
 
 // callTimeout limita cada chamada IPC para que o daemon travado não congele a
@@ -20,10 +21,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		if m.configMode != nil {
+			m = m.updateConfigMode(msg)
+		}
 		return m, nil
 
 	case tea.KeyMsg:
+		if m.configMode != nil {
+			return m.updateConfigModeCmd(msg)
+		}
 		return m.handleKey(msg)
+
+	case configedit.CloseMsg:
+		m.configMode = nil
+		return m, m.refreshAll()
 
 	case tickMsg:
 		return m, tea.Batch(m.refreshAll(), m.scheduleTick())
@@ -90,6 +101,14 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		return m.withFeedback("atualizando…", feedbackInfo), m.refreshAll()
 
+	case "c":
+		if m.configPath == "" {
+			return m.withFeedback("caminho do config.yaml desconhecido", feedbackError), nil
+		}
+		cm := configedit.New(m.configPath, false)
+		m.configMode = &cm
+		return m.updateConfigMode(tea.WindowSizeMsg{Width: m.width, Height: m.height}), nil
+
 	case "s":
 		w, ok := m.selectedWatcher()
 		if !ok {
@@ -111,6 +130,19 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+// updateConfigMode repassa msg ao modo Configuração e guarda o novo estado.
+func (m Model) updateConfigMode(msg tea.Msg) Model {
+	m, _ = m.updateConfigModeCmd(msg)
+	return m
+}
+
+func (m Model) updateConfigModeCmd(msg tea.Msg) (Model, tea.Cmd) {
+	next, cmd := m.configMode.Update(msg)
+	cm := next.(configedit.Model)
+	m.configMode = &cm
+	return m, cmd
 }
 
 // isHalted informa se o watcher está parado e, portanto, se 'p' deve retomá-lo.

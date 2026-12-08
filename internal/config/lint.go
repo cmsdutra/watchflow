@@ -28,7 +28,10 @@ type LintWarning struct {
 	Kind LintKind
 	// Path aponta o trecho do documento a que o aviso se refere, para que a
 	// TUI leve o cursor até lá.
-	Path    NodePath
+	Path NodePath
+	// Related aponta outros trechos envolvidos (a outra ponta de um par de
+	// espelho, por exemplo).
+	Related []NodePath
 	Message string
 }
 
@@ -179,8 +182,9 @@ func lintMirrorPairs(cfg *Config) []LintWarning {
 				continue
 			}
 			out = append(out, LintWarning{
-				Kind: LintMirrorPair,
-				Path: NodePath{"pipelines", a.pipeline, "steps", a.step},
+				Kind:    LintMirrorPair,
+				Path:    NodePath{"pipelines", a.pipeline, "steps", a.step},
+				Related: []NodePath{{"pipelines", b.pipeline, "steps", b.step}},
 				Message: fmt.Sprintf("par de espelho %s ↔ %s diverge: %s",
 					a.label(), b.label(), strings.Join(diffs, "; ")),
 			})

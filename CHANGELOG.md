@@ -10,6 +10,7 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 #### Adicionado
 - **`watchflow config validate --lint`:** aponta pipelines que nenhum watcher usa, passos fora da ordem segura (`git.add` antes de `git.check_locks`, `git.push` antes de `git.safe_sync`) e pares de espelho (`mirror.sync` de ida e volta) com `include`, `exclude`, `direction`, `delete`, `prune_empty_dirs` ou `only_on_local_changes` diferentes em cada ponta. Os avisos não mudam o código de saída.
+- **Modo Configuração da TUI (somente leitura):** a tecla `c` em `watchflow tui`, ou o comando `watchflow config edit`, abre o `config.yaml` em tela cheia com navegação por seção, watcher e pipeline. Cada opção aparece com o valor efetivo (inclusive padrões omitidos), a ajuda do campo e o erro de validação, se houver. O caminho de cada watcher mostra se a pasta existe, é repositório Git e tem remoto. Os avisos do lint marcam os itens afetados. Chaves e ações desconhecidas aparecem como YAML cru. Não exige o daemon.
 - **Base do modo Configuração da TUI:** operações genéricas de edição do `config.yaml` que preservam comentários (`internal/config/yamledit.go`), registro de campos do schema e catálogo de ações com seus parâmetros, ambos conferidos por teste contra o schema e os providers.
 
 ---

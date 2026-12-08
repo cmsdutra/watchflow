@@ -161,6 +161,9 @@ func TestLintMirrorPairDivergence(t *testing.T) {
 	if ws[0].Path.String() != "pipelines.chaos-with-lite.steps[1]" {
 		t.Errorf("Path = %s", ws[0].Path)
 	}
+	if len(ws[0].Related) != 1 || ws[0].Related[0].String() != "pipelines.lite-with-chaos.steps[0]" {
+		t.Errorf("Related = %v", ws[0].Related)
+	}
 }
 
 func TestLintMirrorOneWayIsNotAPair(t *testing.T) {

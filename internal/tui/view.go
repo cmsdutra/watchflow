@@ -28,6 +28,9 @@ func (m Model) View() string {
 	if m.quitting {
 		return ""
 	}
+	if m.configMode != nil {
+		return m.configMode.View()
+	}
 
 	var b strings.Builder
 
@@ -250,6 +253,7 @@ func (m Model) renderFooter() string {
 		"[s] sincronizar",
 		"[p] pausar/retomar",
 		"[r] atualizar",
+		"[c] configuração",
 		"[Tab] foco",
 		"[↑↓] navegar",
 		"[q] sair",

@@ -28,6 +28,7 @@ Atalhos:
   s          sincroniza o watcher selecionado
   p          pausa ou retoma o watcher selecionado
   r          força uma atualização imediata
+  c          abre o modo Configuração (Esc volta)
   Tab        alterna o painel em foco
   ↑ / ↓      navega entre os watchers
   q          sai da interface`,
@@ -55,18 +56,22 @@ func runTUI(cmd *cobra.Command, _ []string) error {
 		Events:       tui.LogTail{Path: resolveLogPathQuietly()},
 		Version:      version,
 		RefreshEvery: tuiRefresh,
+		ConfigPath:   configPathOrDefault(),
 	})
+}
+
+// configPathOrDefault devolve o --config informado ou o caminho padrão.
+func configPathOrDefault() string {
+	if cfgFile != "" {
+		return cfgFile
+	}
+	return config.DefaultConfigPath()
 }
 
 // resolveLogPathQuietly descobre o log da configuração, tolerando ausência: a
 // TUI funciona sem o painel de auditoria, mas não sem o socket.
 func resolveLogPathQuietly() string {
-	cfgPath := cfgFile
-	if cfgPath == "" {
-		cfgPath = config.DefaultConfigPath()
-	}
-
-	cfg, err := config.Load(cfgPath)
+	cfg, err := config.Load(configPathOrDefault())
 	if err != nil {
 		return ""
 	}

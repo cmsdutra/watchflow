@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/watchflow/watchflow/internal/ipc"
 	"github.com/watchflow/watchflow/internal/logger"
+	"github.com/watchflow/watchflow/internal/tui/configedit"
 )
 
 // Panel identifica o painel em foco para navegação com Tab.
@@ -66,6 +67,9 @@ type Options struct {
 	RefreshEvery time.Duration
 	JobLimit     int
 	EventLimit   int
+	// ConfigPath é o config.yaml aberto pelo modo Configuração (tecla c).
+	// Vazio desativa o atalho.
+	ConfigPath string
 }
 
 // Model é o estado completo da interface.
@@ -95,6 +99,11 @@ type Model struct {
 	feedback     string
 	feedbackKind feedbackKind
 	feedbackTill time.Time
+
+	configPath string
+	// configMode, quando não nil, ocupa a tela inteira e recebe as teclas; o
+	// monitoramento segue atualizando por baixo.
+	configMode *configedit.Model
 }
 
 type feedbackKind int
@@ -152,6 +161,7 @@ func New(opts Options) Model {
 		jobLimit:     opts.JobLimit,
 		eventLimit:   opts.EventLimit,
 		focus:        PanelWatchers,
+		configPath:   opts.ConfigPath,
 		// Dimensões provisórias até o primeiro tea.WindowSizeMsg
 		width:  100,
 		height: 30,
