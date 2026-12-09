@@ -8,6 +8,10 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+---
+
+## [0.7.0] - 2026-12-09
+
 #### Corrigido
 - **Conflito falso ao editar durante o espelho (#20):** o `mirror.sync` gravava no manifesto o hash da varredura, e não o do conteúdo copiado. Um arquivo salvo entre a varredura e a cópia deixava o destino com uma versão e o manifesto com o hash de outra; na execução seguinte nenhum lado batia com o manifesto, e o watcher parava em `CONFLICT_HALTED`. O manifesto agora registra o hash dos bytes copiados; a edição seguinte aparece como mudança de um lado só.
 - **Manifesto na origem era espelhado (#18):** com `state_file` absoluto dentro da pasta do watcher (a ponta do par bidirecional em que o manifesto compartilhado é a origem), um `include` amplo copiava o manifesto para o outro lado. O manifesto agora fica fora do espelho nas duas pastas, e o `exclude` manual deixa de ser necessário.
@@ -138,7 +142,8 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 #### Corrigido
 - Retenção e truncamento do WAL do SQLite no encerramento gracioso, contenção entre workers, tratamento de disputa de ref remoto como falha transitória e proteção contra perda de arquivos criados em subdiretórios recém-criados.
 
-[Não lançado]: https://github.com/cmsdutra/watchflow/compare/v0.6.1...HEAD
+[Não lançado]: https://github.com/cmsdutra/watchflow/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/cmsdutra/watchflow/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/cmsdutra/watchflow/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/cmsdutra/watchflow/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/cmsdutra/watchflow/compare/v0.5.0...v0.5.1
