@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -109,14 +110,14 @@ pipelines:
 // Par configurado como o README recomenda: mesmo state_file absoluto nas duas
 // pontas, only_on_local_changes só no cofre principal e o manifesto em exclude
 // numa das pontas. Nada disso é divergência (#19).
-const mirrorPairFixture = `
+const mirrorPairTemplate = `
 version: 1
 watchers:
   - name: chaos
-    path: /tmp/chaos
+    path: %[1]s/chaos
     pipelines: [chaos-with-lite]
   - name: chaos-lite
-    path: /tmp/chaos-lite
+    path: %[1]s/chaos-lite
     pipelines: [lite-with-chaos]
 pipelines:
   chaos-with-lite:
@@ -124,31 +125,41 @@ pipelines:
       - action: git.add
       - action: mirror.sync
         params:
-          target: /tmp/chaos-lite
+          target: %[1]s/chaos-lite
           include: ["**/*.md", "**/*.base"]
           exclude: [".obsidian/**"]
           only_on_local_changes: true
-          state_file: /tmp/chaos-lite/.watchflow-mirror.json
+          state_file: %[1]s/chaos-lite/.watchflow-mirror.json
   lite-with-chaos:
     steps:
       - action: mirror.sync
         params:
-          target: /tmp/chaos
+          target: %[1]s/chaos
           include: ["**/*.base", "**/*.md"]
           exclude: [".obsidian/**", ".watchflow-mirror.json"]
           delete: true
-          state_file: /tmp/chaos-lite/.watchflow-mirror.json
+          state_file: %[1]s/chaos-lite/.watchflow-mirror.json
 `
 
+// mirrorPairFixture monta o par sob uma raiz absoluta também no Windows, onde
+// "/tmp/..." não é absoluto e o state_file seria resolvido em relação ao destino.
+func mirrorPairFixture(t *testing.T) (body, root string) {
+	t.Helper()
+	root = filepath.ToSlash(t.TempDir())
+	return fmt.Sprintf(mirrorPairTemplate, root), root
+}
+
 func TestLintMirrorPairRecommendedSetupHasNoWarning(t *testing.T) {
-	cfg := lintFixture(t, mirrorPairFixture)
+	body, _ := mirrorPairFixture(t)
+	cfg := lintFixture(t, body)
 	if got := lintMessages(Lint(cfg), LintMirrorPair); len(got) != 0 {
 		t.Fatalf("avisos inesperados: %v", got)
 	}
 }
 
 func TestLintMirrorPairDivergence(t *testing.T) {
-	body := strings.Replace(mirrorPairFixture,
+	fixture, _ := mirrorPairFixture(t)
+	body := strings.Replace(fixture,
 		`exclude: [".obsidian/**", ".watchflow-mirror.json"]`,
 		`exclude: [".obsidian/**", ".watchflow-mirror.json", "**/*.tmp"]`, 1)
 	cfg := lintFixture(t, body)
@@ -184,13 +195,14 @@ func TestLintMirrorPairDivergence(t *testing.T) {
 // Sem state_file, cada ponta usa o manifesto padrão dentro do próprio destino:
 // dois manifestos para o mesmo par, o erro real que gera conflitos.
 func TestLintMirrorPairDifferentStateFiles(t *testing.T) {
-	body := strings.ReplaceAll(mirrorPairFixture, "          state_file: /tmp/chaos-lite/.watchflow-mirror.json\n", "")
+	fixture, root := mirrorPairFixture(t)
+	body := strings.ReplaceAll(fixture, "          state_file: "+root+"/chaos-lite/.watchflow-mirror.json\n", "")
 	got := lintMessages(Lint(lintFixture(t, body)), LintMirrorPair)
 	if len(got) != 1 {
 		t.Fatalf("esperava 1 aviso de par, veio %v", got)
 	}
-	want := "state_file (chaos-with-lite: " + filepath.FromSlash("/tmp/chaos-lite/.watchflow-mirror.json") +
-		", lite-with-chaos: " + filepath.FromSlash("/tmp/chaos/.watchflow-mirror.json")
+	want := "state_file (chaos-with-lite: " + filepath.FromSlash(root+"/chaos-lite/.watchflow-mirror.json") +
+		", lite-with-chaos: " + filepath.FromSlash(root+"/chaos/.watchflow-mirror.json")
 	if !strings.Contains(got[0], want) {
 		t.Errorf("aviso sem %q:\n%s", want, got[0])
 	}
@@ -220,7 +232,8 @@ pipelines:
 }
 
 func TestMirrorPartner(t *testing.T) {
-	cfg := lintFixture(t, mirrorPairFixture)
+	body, _ := mirrorPairFixture(t)
+	cfg := lintFixture(t, body)
 	got, ok := MirrorPartner(cfg, "chaos-with-lite", 1)
 	if !ok || got.String() != "pipelines.lite-with-chaos.steps[0]" {
 		t.Fatalf("parceiro = %v, %v", got, ok)
