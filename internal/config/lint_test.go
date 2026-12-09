@@ -1,6 +1,7 @@
 package config
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -105,7 +106,9 @@ pipelines:
 	}
 }
 
-// Reproduz o caso real que motivou o aviso (config de 2026-12-07).
+// Par configurado como o README recomenda: mesmo state_file absoluto nas duas
+// pontas, only_on_local_changes só no cofre principal e o manifesto em exclude
+// numa das pontas. Nada disso é divergência (#19).
 const mirrorPairFixture = `
 version: 1
 watchers:
@@ -125,6 +128,7 @@ pipelines:
           include: ["**/*.md", "**/*.base"]
           exclude: [".obsidian/**"]
           only_on_local_changes: true
+          state_file: /tmp/chaos-lite/.watchflow-mirror.json
   lite-with-chaos:
     steps:
       - action: mirror.sync
@@ -133,10 +137,21 @@ pipelines:
           include: ["**/*.base", "**/*.md"]
           exclude: [".obsidian/**", ".watchflow-mirror.json"]
           delete: true
+          state_file: /tmp/chaos-lite/.watchflow-mirror.json
 `
 
-func TestLintMirrorPairDivergence(t *testing.T) {
+func TestLintMirrorPairRecommendedSetupHasNoWarning(t *testing.T) {
 	cfg := lintFixture(t, mirrorPairFixture)
+	if got := lintMessages(Lint(cfg), LintMirrorPair); len(got) != 0 {
+		t.Fatalf("avisos inesperados: %v", got)
+	}
+}
+
+func TestLintMirrorPairDivergence(t *testing.T) {
+	body := strings.Replace(mirrorPairFixture,
+		`exclude: [".obsidian/**", ".watchflow-mirror.json"]`,
+		`exclude: [".obsidian/**", ".watchflow-mirror.json", "**/*.tmp"]`, 1)
+	cfg := lintFixture(t, body)
 	ws := Lint(cfg)
 	got := lintMessages(ws, LintMirrorPair)
 	if len(got) != 1 {
@@ -145,16 +160,16 @@ func TestLintMirrorPairDivergence(t *testing.T) {
 	msg := got[0]
 	for _, want := range []string{
 		"chaos-with-lite (passo 2) ↔ lite-with-chaos (passo 1)",
-		"exclude (só em lite-with-chaos: .watchflow-mirror.json)",
-		"only_on_local_changes (chaos-with-lite: true, lite-with-chaos: false)",
+		"exclude (só em lite-with-chaos: **/*.tmp)",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("aviso sem %q:\n%s", want, msg)
 		}
 	}
-	// include tem os mesmos itens em outra ordem; delete explícito = padrão.
-	for _, unwanted := range []string{"include", "delete"} {
-		if strings.Contains(msg, unwanted+" (") {
+	// include tem os mesmos itens em outra ordem; delete explícito = padrão;
+	// a entrada do manifesto e only_on_local_changes não contam.
+	for _, unwanted := range []string{"include (", "delete (", "only_on_local_changes", ".watchflow-mirror.json", "state_file"} {
+		if strings.Contains(msg, unwanted) {
 			t.Errorf("aviso não deveria citar %s:\n%s", unwanted, msg)
 		}
 	}
@@ -163,6 +178,24 @@ func TestLintMirrorPairDivergence(t *testing.T) {
 	}
 	if len(ws[0].Related) != 1 || ws[0].Related[0].String() != "pipelines.lite-with-chaos.steps[0]" {
 		t.Errorf("Related = %v", ws[0].Related)
+	}
+}
+
+// Sem state_file, cada ponta usa o manifesto padrão dentro do próprio destino:
+// dois manifestos para o mesmo par, o erro real que gera conflitos.
+func TestLintMirrorPairDifferentStateFiles(t *testing.T) {
+	body := strings.ReplaceAll(mirrorPairFixture, "          state_file: /tmp/chaos-lite/.watchflow-mirror.json\n", "")
+	got := lintMessages(Lint(lintFixture(t, body)), LintMirrorPair)
+	if len(got) != 1 {
+		t.Fatalf("esperava 1 aviso de par, veio %v", got)
+	}
+	want := "state_file (chaos-with-lite: " + filepath.FromSlash("/tmp/chaos-lite/.watchflow-mirror.json") +
+		", lite-with-chaos: " + filepath.FromSlash("/tmp/chaos/.watchflow-mirror.json")
+	if !strings.Contains(got[0], want) {
+		t.Errorf("aviso sem %q:\n%s", want, got[0])
+	}
+	if strings.Contains(got[0], "exclude") {
+		t.Errorf("a entrada do manifesto no exclude não deveria contar:\n%s", got[0])
 	}
 }
 

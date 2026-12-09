@@ -119,8 +119,10 @@ pipelines:
 
       # Step opcional: espelhamento seletivo bidirecional de 3 vias para uma pasta
       # irmã (ex.: ~/Chaos_lite contendo apenas notas .md e scripts para mobile).
-      # Mantém um manifesto de hashes (.watchflow-mirror.json) no destino para
-      # detectar deleções e conflitos sem sobrescrever nada (CONFLICT_HALTED).
+      # Mantém um manifesto de hashes para detectar deleções e conflitos sem
+      # sobrescrever nada (CONFLICT_HALTED). O manifesto é estado local da
+      # máquina: prefira um caminho fora dos repositórios; dentro de um, ele vai
+      # para .git/info/exclude e não é versionado.
       # - action: "mirror.sync"
       #   params:
       #     target: "~/Chaos_lite"
@@ -134,4 +136,4 @@ pipelines:
       #     delete: true
       #     prune_empty_dirs: true
       #     only_on_local_changes: false        # true: pula o espelho em pull_interval sem edição local
-      #     state_file: ".watchflow-mirror.json"
+      #     state_file: "~/.local/state/watchflow/chaos-lite.json"   # padrão: .watchflow-mirror.json no destino

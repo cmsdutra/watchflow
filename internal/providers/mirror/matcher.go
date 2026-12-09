@@ -29,18 +29,20 @@ type Matcher struct {
 }
 
 // NewMatcher compila as regras include/exclude junto às exclusões internas e ao
-// arquivo de manifesto (stateFileRel, se relativo à raiz).
-func NewMatcher(includePatterns, excludePatterns []string, stateFileRel string) (*Matcher, error) {
+// manifesto (stateFileRels: caminhos do manifesto relativos às raízes espelhadas).
+func NewMatcher(includePatterns, excludePatterns []string, stateFileRels ...string) (*Matcher, error) {
 	inc, err := compilePatterns(includePatterns)
 	if err != nil {
 		return nil, fmt.Errorf("padrão 'include' inválido: %w", err)
 	}
 
-	allExcludes := make([]string, 0, len(builtInExcludes)+len(excludePatterns)+1)
+	allExcludes := make([]string, 0, len(builtInExcludes)+len(excludePatterns)+len(stateFileRels))
 	allExcludes = append(allExcludes, builtInExcludes...)
 	allExcludes = append(allExcludes, excludePatterns...)
-	if stateFileRel != "" {
-		allExcludes = append(allExcludes, filepath.ToSlash(filepath.Clean(stateFileRel)))
+	for _, rel := range stateFileRels {
+		if rel != "" {
+			allExcludes = append(allExcludes, filepath.ToSlash(filepath.Clean(rel)))
+		}
 	}
 
 	exc, err := compilePatterns(allExcludes)

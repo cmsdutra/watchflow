@@ -2,8 +2,11 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/gobwas/glob"
 )
 
 // Lint aponta problemas que não impedem o daemon de subir mas que quase sempre
@@ -21,6 +24,8 @@ const (
 	LintStepOrder LintKind = "ordem-de-passos"
 	// LintMirrorPair marca as duas pontas de um par de espelho que divergem.
 	LintMirrorPair LintKind = "par-de-espelho"
+	// LintMirrorStateTracked marca manifesto de mirror.sync rastreado pelo git.
+	LintMirrorStateTracked LintKind = "manifesto-versionado"
 )
 
 // LintWarning é um aviso não bloqueante sobre a configuração.
@@ -45,8 +50,9 @@ var stepOrderRules = []struct{ first, then, why string }{
 }
 
 // mirrorCompared são os parâmetros de mirror.sync comparados entre as duas
-// pontas de um par.
-var mirrorCompared = []string{"include", "exclude", "direction", "delete", "prune_empty_dirs", "only_on_local_changes"}
+// pontas de um par. only_on_local_changes fica de fora: a assimetria (true só
+// no cofre principal) é a configuração recomendada.
+var mirrorCompared = []string{"include", "exclude", "direction", "delete", "prune_empty_dirs"}
 
 // Lint devolve os avisos da configuração, em ordem estável. cfg deve ter
 // passado por LoadBytes (defaults aplicados).
@@ -58,6 +64,7 @@ func Lint(cfg *Config) []LintWarning {
 	out = append(out, lintUnusedPipelines(cfg)...)
 	out = append(out, lintStepOrder(cfg)...)
 	out = append(out, lintMirrorPairs(cfg)...)
+	out = append(out, lintMirrorStateTracked(cfg)...)
 	return out
 }
 
@@ -124,6 +131,8 @@ type mirrorEnd struct {
 	target   string
 	sources  map[string]bool
 	params   map[string]interface{}
+	// state é o caminho absoluto do manifesto (state_file resolvido).
+	state string
 }
 
 func (e mirrorEnd) label() string { return fmt.Sprintf("%s (passo %d)", e.pipeline, e.step+1) }
@@ -153,9 +162,11 @@ func collectMirrorEnds(cfg *Config) []mirrorEnd {
 			if target == "" || len(sources[name]) == 0 {
 				continue
 			}
+			targetAbs := ExpandPath(target)
 			ends = append(ends, mirrorEnd{
-				pipeline: name, step: i, target: ExpandPath(target),
+				pipeline: name, step: i, target: targetAbs,
 				sources: sources[name], params: s.Params,
+				state: resolveMirrorState(s.Params, targetAbs),
 			})
 		}
 	}
@@ -173,8 +184,14 @@ func lintMirrorPairs(cfg *Config) []LintWarning {
 				continue
 			}
 			var diffs []string
+			if filepath.Clean(a.state) != filepath.Clean(b.state) {
+				diffs = append(diffs, fmt.Sprintf(
+					"state_file (%s: %s, %s: %s; as duas pontas precisam do mesmo manifesto)",
+					a.pipeline, a.state, b.pipeline, b.state))
+			}
+			manifestRels := manifestRelPaths(a, b)
 			for _, key := range mirrorCompared {
-				if d := diffMirrorParam(spec.Param(key), a, b); d != "" {
+				if d := diffMirrorParam(spec.Param(key), a, b, manifestRels); d != "" {
 					diffs = append(diffs, d)
 				}
 			}
@@ -214,10 +231,16 @@ func MirrorPartner(cfg *Config, pipeline string, step int) (NodePath, bool) {
 }
 
 // diffMirrorParam descreve a diferença de um parâmetro entre as duas pontas,
-// ou "" se forem iguais. Valores omitidos contam como o padrão da ação.
-func diffMirrorParam(f *Field, a, b mirrorEnd) string {
+// ou "" se forem iguais. Valores omitidos contam como o padrão da ação. No
+// exclude, entradas que só cobrem o manifesto (manifestRels) não contam: o
+// mirror.sync já exclui o manifesto sozinho.
+func diffMirrorParam(f *Field, a, b mirrorEnd, manifestRels []string) string {
 	if f.Kind == KindStringList {
 		la, lb := stringSet(a.params[f.Key]), stringSet(b.params[f.Key])
+		if f.Key == "exclude" {
+			dropManifestEntries(la, manifestRels)
+			dropManifestEntries(lb, manifestRels)
+		}
 		onlyA, onlyB := setMinus(la, lb), setMinus(lb, la)
 		if len(onlyA) == 0 && len(onlyB) == 0 {
 			return ""
@@ -269,5 +292,94 @@ func setMinus(a, b map[string]bool) []string {
 		}
 	}
 	sort.Strings(out)
+	return out
+}
+
+// resolveMirrorState devolve o caminho absoluto do manifesto de um passo
+// mirror.sync, como o próprio passo o resolve: relativo ao destino, ou absoluto.
+func resolveMirrorState(params map[string]interface{}, target string) string {
+	state, _ := params["state_file"].(string)
+	state = strings.TrimSpace(state)
+	if state == "" {
+		if f := LookupAction("mirror.sync").Param("state_file"); f != nil {
+			state = f.Default
+		}
+	}
+	state = ExpandPath(state)
+	if !filepath.IsAbs(state) {
+		state = filepath.Join(target, state)
+	}
+	return filepath.Clean(state)
+}
+
+// manifestRelPaths devolve os caminhos dos manifestos das duas pontas,
+// relativos às pastas do par (origens e destinos), que é como aparecem num
+// exclude.
+func manifestRelPaths(ends ...mirrorEnd) []string {
+	roots := map[string]bool{}
+	states := map[string]bool{}
+	for _, e := range ends {
+		roots[e.target] = true
+		for src := range e.sources {
+			roots[src] = true
+		}
+		states[e.state] = true
+	}
+	var out []string
+	for state := range states {
+		for root := range roots {
+			rel, err := filepath.Rel(root, state)
+			if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+				continue
+			}
+			out = append(out, filepath.ToSlash(rel))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// dropManifestEntries tira do conjunto as entradas de exclude que casam com o
+// caminho de algum manifesto.
+func dropManifestEntries(set map[string]bool, manifestRels []string) {
+	for entry := range set {
+		norm := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(entry)), "./")
+		g, err := glob.Compile(norm, '/')
+		if err != nil {
+			continue
+		}
+		for _, rel := range manifestRels {
+			if norm == rel || g.Match(rel) {
+				delete(set, entry)
+				break
+			}
+		}
+	}
+}
+
+// lintMirrorStateTracked avisa quando o manifesto de um mirror.sync está
+// rastreado pelo git: ele é estado local da máquina, e versionado pesa no
+// histórico e gera conflito entre máquinas. Para arquivo não rastreado, o
+// próprio mirror.sync o põe em .git/info/exclude.
+func lintMirrorStateTracked(cfg *Config) []LintWarning {
+	seen := map[string]bool{}
+	var out []LintWarning
+	for _, e := range collectMirrorEnds(cfg) {
+		if seen[e.state] {
+			continue
+		}
+		seen[e.state] = true
+		root, rel, ok := gitRepoContaining(e.state)
+		if !ok || !gitIndexTracks(root, rel) {
+			continue
+		}
+		out = append(out, LintWarning{
+			Kind: LintMirrorStateTracked,
+			Path: NodePath{"pipelines", e.pipeline, "steps", e.step},
+			Message: fmt.Sprintf("%s: o manifesto %s está versionado no git de %s; mova o state_file para fora do "+
+				"repositório (ex.: ~/.local/state/watchflow/) em cada máquina e só depois rode 'git rm --cached %s'",
+				e.label(), e.state, root, rel),
+		})
+	}
 	return out
 }

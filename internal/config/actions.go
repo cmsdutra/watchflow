@@ -95,7 +95,7 @@ var Actions = []ActionSpec{
 				Key: "only_on_local_changes", Label: "Só com alteração local", Kind: KindBool, Default: "false",
 				Help: "Pula o espelho nas execuções de pull_interval sem edição local.",
 			},
-			{Key: "state_file", Label: "Manifesto", Kind: KindText, Default: ".watchflow-mirror.json", Help: "Arquivo de estado do espelho, relativo ao destino."},
+			{Key: "state_file", Label: "Manifesto", Kind: KindText, Default: ".watchflow-mirror.json", Help: "Manifesto do espelho (estado local da máquina): relativo ao destino ou absoluto. Prefira um caminho fora dos repositórios."},
 		},
 	},
 }

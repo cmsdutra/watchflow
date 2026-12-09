@@ -495,12 +495,43 @@ próximo `pull_interval` do cofre principal. Para propagar rápido nos dois
 sentidos, adicione também `mirror.sync` ao pipeline do watcher espelhado — com
 `target` apontando de volta para o cofre principal, os mesmos padrões de
 `include`/`exclude`, `pull_interval` curto (ex.: `"30s"`) e ambos compartilhando
-o **mesmo** `state_file` (ex.: `state_file: "~/repos/chaos-lite/.watchflow-mirror.json"`).
-Como o `mirror.sync` compara hashes SHA-256 e pula quando os dois lados já estão
-iguais, colocar o step nos dois pipelines é idempotente e não gera loop. Em
-ambientes com dois computadores ligados ao mesmo tempo, você também pode definir
+o **mesmo** `state_file`, fora dos repositórios (ex.:
+`state_file: "~/.local/state/watchflow/chaos-lite.json"`). Como o `mirror.sync`
+compara hashes SHA-256 e pula quando os dois lados já estão iguais, colocar o
+step nos dois pipelines é idempotente e não gera loop. Em ambientes com dois
+computadores ligados ao mesmo tempo, você também pode definir
 `only_on_local_changes: true` no pipeline do cofre principal para que o espelho
 só dispare quando houver edição local (pulando em execuções de `pull_interval`).
+O `watchflow config validate --lint` compara as duas pontas e avisa quando elas
+usam manifestos diferentes ou filtros diferentes.
+
+Um arquivo salvo enquanto o espelho roda não gera conflito: o manifesto registra
+o conteúdo que foi de fato copiado, e a edição seguinte aparece na próxima
+execução como mudança de um lado só.
+
+**O manifesto é estado local da máquina, e não deve ser versionado.** Ele
+registra os hashes das duas pastas *naquela* máquina. Versionado, cada execução
+do espelho gera uma versão nova no histórico (que o celular também baixa), e com
+duas máquinas espelhando o mesmo par os dois lados alteram o mesmo JSON e o
+`git.safe_sync` para em conflito. O `mirror.sync` nunca espelha o próprio
+manifesto, esteja ele no destino ou na origem, e não é preciso pô-lo em
+`exclude`. Se o `state_file` cair dentro de um repositório Git, o `mirror.sync`
+o acrescenta a `.git/info/exclude` (local, não mexe no `.gitignore`). Para um
+manifesto que **já** está versionado isso não basta: o log e o `config validate
+--lint` avisam. A migração, com mais de uma máquina, tem ordem:
+
+1. Em **cada** máquina: pare o daemon, mova o manifesto para fora do
+   repositório (ex.: `~/.local/state/watchflow/chaos-lite.json`), aponte o
+   `state_file` das duas pontas para o novo caminho e suba o daemon.
+2. Só depois, numa das máquinas: acrescente o manifesto ao `.gitignore` do
+   repositório espelhado e rode `git rm --cached .watchflow-mirror.json`. Feito
+   antes do passo 1, o próximo `pull` na outra máquina apagaria o manifesto
+   local dela, e o espelho perderia a base de 3 vias.
+
+Uma máquina nova monta o próprio manifesto na primeira sincronização. Faça essa
+primeira sincronização com as duas pastas em dia (as duas atualizadas pelo
+`git pull`): o que diferir entre elas sem um manifesto como base para em conflito,
+sem sobrescrever nada.
 
 ---
 

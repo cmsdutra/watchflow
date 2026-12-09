@@ -107,7 +107,7 @@ func TestWarningsMarkBothMirrorEndsAndUnusedPipeline(t *testing.T) {
 		}
 	}
 	view := m.View()
-	if !strings.Contains(view, "pipeline 'sobrando' não é usado") || !strings.Contains(view, "only_on_local_changes") {
+	if !strings.Contains(view, "pipeline 'sobrando' não é usado") || !strings.Contains(view, "state_file") {
 		t.Errorf("rodapé sem os avisos:\n%s", view)
 	}
 }
