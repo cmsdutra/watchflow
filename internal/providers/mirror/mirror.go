@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/watchflow/watchflow/internal/locking"
+	"github.com/watchflow/watchflow/internal/logger"
 	"github.com/watchflow/watchflow/internal/normalizer"
 	"github.com/watchflow/watchflow/internal/providers"
 )
@@ -164,7 +166,7 @@ func parseParams(params map[string]interface{}) (*parsedParams, error) {
 
 	// Compila os globs na validação para rejeitar erros de sintaxe já no 'config validate'.
 	stateRel := ""
-	if !filepath.IsAbs(out.stateFile) {
+	if !filepath.IsAbs(expandHome(out.stateFile)) {
 		stateRel = out.stateFile
 	}
 	if _, err := NewMatcher(out.include, out.exclude, stateRel); err != nil {
@@ -232,8 +234,8 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 	}
 	defer unlock()
 
-	statePath, stateRel := resolveStatePath(targetPath, params.stateFile)
-	matcher, err := NewMatcher(params.include, params.exclude, stateRel)
+	statePath, stateRels := resolveStatePath(basePath, targetPath, params.stateFile)
+	matcher, err := NewMatcher(params.include, params.exclude, stateRels...)
 	if err != nil {
 		return &providers.StepResult{
 			Success:      false,
@@ -294,6 +296,9 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 	}
 
 	affected := make([]string, 0, len(plan.CopyAtoB)+len(plan.CopyBtoA)+len(plan.DeleteA)+len(plan.DeleteB))
+	// Arquivos que mudaram entre a varredura e a cópia (ex.: salvos no meio de
+	// uma digitação). O manifesto recebe o hash do que foi copiado.
+	var changedDuringCopy []string
 
 	for _, rel := range plan.CopyAtoB {
 		if err := runCtx.Err(); err != nil {
@@ -301,12 +306,14 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 		}
 		src := filepath.Join(basePath, filepath.FromSlash(rel))
 		dst := filepath.Join(targetPath, filepath.FromSlash(rel))
-		if err := applyCopy(src, dst, params.suppressEcho); err != nil {
+		copied, err := applyCopy(src, dst, params.suppressEcho)
+		if err != nil {
 			return &providers.StepResult{
 				Success:      false,
 				ErrorMessage: fmt.Sprintf("falha ao copiar '%s' para destino: %v", rel, err),
 			}, err
 		}
+		recordCopiedHash(plan.NextState, rel, copied, &changedDuringCopy)
 		affected = append(affected, rel)
 	}
 
@@ -316,12 +323,14 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 		}
 		src := filepath.Join(targetPath, filepath.FromSlash(rel))
 		dst := filepath.Join(basePath, filepath.FromSlash(rel))
-		if err := applyCopy(src, dst, params.suppressEcho); err != nil {
+		copied, err := applyCopy(src, dst, params.suppressEcho)
+		if err != nil {
 			return &providers.StepResult{
 				Success:      false,
 				ErrorMessage: fmt.Sprintf("falha ao copiar '%s' para origem: %v", rel, err),
 			}, err
 		}
+		recordCopiedHash(plan.NextState, rel, copied, &changedDuringCopy)
 		affected = append(affected, rel)
 	}
 
@@ -353,7 +362,14 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 		affected = append(affected, rel)
 	}
 
-	if !stateUnchanged {
+	if len(changedDuringCopy) > 0 {
+		logger.For("mirror").Info("arquivos alterados durante o espelhamento; manifesto registra o conteúdo copiado",
+			slog.String("origem", basePath),
+			slog.String("destino", targetPath),
+			slog.Any("arquivos", changedDuringCopy))
+	}
+
+	if !stateUnchanged || !mapsEqual(manifest.Files, plan.NextState) {
 		if params.suppressEcho {
 			normalizer.DefaultEchoSuppressor.Suppress(statePath, preOpSuppressWindow)
 		}
@@ -370,6 +386,7 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 		if params.suppressEcho {
 			normalizer.DefaultEchoSuppressor.SuppressContent(statePath, echoTailWindow)
 		}
+		keepManifestOutOfGit(statePath)
 	}
 
 	output := fmt.Sprintf("espelhamento concluído (A→B: %d, B→A: %d, del A: %d, del B: %d)",
@@ -382,17 +399,37 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 	}, nil
 }
 
-func applyCopy(src, dst string, suppressEcho bool) error {
+// testHookBeforeCopy, quando definido (só em testes), roda antes de cada cópia
+// com o caminho de origem: permite alterar o arquivo entre a varredura e a cópia.
+var testHookBeforeCopy func(src string)
+
+// applyCopy copia src para dst e devolve o sha256 do conteúdo gravado.
+func applyCopy(src, dst string, suppressEcho bool) (string, error) {
+	if testHookBeforeCopy != nil {
+		testHookBeforeCopy(src)
+	}
 	if suppressEcho {
 		normalizer.DefaultEchoSuppressor.Suppress(dst, preOpSuppressWindow)
 	}
-	if err := copyFileAtomic(src, dst); err != nil {
-		return err
+	copied, err := copyFileAtomic(src, dst)
+	if err != nil {
+		return "", err
 	}
 	if suppressEcho {
 		normalizer.DefaultEchoSuppressor.SuppressContent(dst, echoTailWindow)
 	}
-	return nil
+	return copied, nil
+}
+
+// recordCopiedHash grava no próximo estado o hash do que foi de fato copiado.
+// Se a origem mudou depois da varredura, o manifesto passa a descrever o
+// destino; a mudança seguinte da origem aparece como alteração de um lado só,
+// e não como conflito.
+func recordCopiedHash(next map[string]string, rel, copied string, changed *[]string) {
+	if next[rel] != copied {
+		*changed = append(*changed, rel)
+	}
+	next[rel] = copied
 }
 
 func applyDelete(dst, root string, pruneEmpty, suppressEcho bool) error {
@@ -520,17 +557,32 @@ func acquireMirrorLocks(ctx context.Context, basePath, targetPath string, baseAl
 	}, false, nil
 }
 
-func resolveStatePath(targetPath, stateFile string) (absPath string, relForMatcher string) {
+// resolveStatePath devolve o caminho absoluto do manifesto e os caminhos
+// relativos que o Matcher deve excluir: o manifesto nunca é espelhado, esteja
+// ele dentro do destino (caso padrão, state_file relativo) ou da origem
+// (state_file absoluto compartilhado pelas duas pontas de um par).
+func resolveStatePath(basePath, targetPath, stateFile string) (absPath string, relsForMatcher []string) {
 	expanded := expandHome(stateFile)
-	if filepath.IsAbs(expanded) {
-		cleanAbs := filepath.Clean(expanded)
-		if rel, err := filepath.Rel(targetPath, cleanAbs); err == nil && !strings.HasPrefix(rel, "..") {
-			return cleanAbs, filepath.ToSlash(rel)
-		}
-		return cleanAbs, ""
+	if !filepath.IsAbs(expanded) {
+		cleanRel := filepath.Clean(expanded)
+		return filepath.Join(targetPath, cleanRel), []string{filepath.ToSlash(cleanRel)}
 	}
-	cleanRel := filepath.Clean(expanded)
-	return filepath.Join(targetPath, cleanRel), filepath.ToSlash(cleanRel)
+	cleanAbs := filepath.Clean(expanded)
+	for _, root := range []string{targetPath, basePath} {
+		if rel, ok := relInside(root, cleanAbs); ok {
+			relsForMatcher = append(relsForMatcher, rel)
+		}
+	}
+	return cleanAbs, relsForMatcher
+}
+
+// relInside devolve path relativo a root (com '/') se path estiver dentro de root.
+func relInside(root, path string) (string, bool) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
 }
 
 func expandHome(path string) string {

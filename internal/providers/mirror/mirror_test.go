@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -597,5 +598,198 @@ func expectSlice(t *testing.T, label string, got, want []string) {
 			t.Errorf("%s[%d]: obteve %q, esperava %q (got=%v want=%v)", label, i, got[i], want[i], got, want)
 			return
 		}
+	}
+}
+
+// #20: a origem muda entre a varredura e a cópia (ex.: salva no meio de uma
+// digitação). O manifesto deve registrar o hash do que foi copiado, e a
+// passada seguinte deve ver mudança só na origem, sem conflito.
+func TestExecuteSourceChangedDuringCopyIsNotAConflict(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+	writeTestFile(t, src, "nota.md", "versão 1")
+
+	action := &SyncAction{}
+	params := map[string]interface{}{"target": dst}
+	run := func() (*providers.StepResult, error) {
+		return action.Execute(&providers.StepContext{
+			Context:    context.Background(),
+			BasePath:   src,
+			StepParams: params,
+		})
+	}
+
+	testHookBeforeCopy = func(path string) {
+		if filepath.Base(path) == "nota.md" {
+			writeTestFile(t, src, "nota.md", "versão 2, salva durante a cópia")
+		}
+	}
+	res, err := run()
+	testHookBeforeCopy = nil
+	if err != nil || !res.Success {
+		t.Fatalf("primeira passada falhou: %v %+v", err, res)
+	}
+
+	manifest, err := LoadManifest(filepath.Join(dst, DefaultStateFile))
+	if err != nil {
+		t.Fatalf("manifesto: %v", err)
+	}
+	dstHash, err := hashFile(filepath.Join(dst, "nota.md"))
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	if manifest.Files["nota.md"] != dstHash {
+		t.Fatalf("manifesto (%s) deveria descrever o destino (%s)", manifest.Files["nota.md"], dstHash)
+	}
+
+	// A origem segue editada depois da cópia: é mudança de um lado só.
+	writeTestFile(t, src, "nota.md", "versão 3, final")
+	res, err = run()
+	if err != nil || !res.Success {
+		t.Fatalf("segunda passada deveria espelhar sem conflito: %v %+v", err, res)
+	}
+	if got := readTestFile(t, dst, "nota.md"); got != "versão 3, final" {
+		t.Fatalf("destino = %q, esperava a versão final", got)
+	}
+}
+
+// #18: state_file absoluto dentro da ORIGEM (ponta do par em que a pasta do
+// manifesto é o watcher) não pode ser espelhado, mesmo com include amplo.
+func TestExecuteStateFileInsideSourceIsNotMirrored(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+	writeTestFile(t, src, "nota.md", "oi")
+	statePath := filepath.Join(src, ".watchflow-mirror.json")
+
+	action := &SyncAction{}
+	params := map[string]interface{}{
+		"target":     dst,
+		"include":    []interface{}{"**/*"},
+		"state_file": statePath,
+	}
+	for i := 0; i < 2; i++ {
+		res, err := action.Execute(&providers.StepContext{
+			Context:    context.Background(),
+			BasePath:   src,
+			StepParams: params,
+		})
+		if err != nil || !res.Success {
+			t.Fatalf("passada %d falhou: %v %+v", i+1, err, res)
+		}
+	}
+
+	if fileExists(dst, ".watchflow-mirror.json") {
+		t.Fatalf("o manifesto da origem foi copiado para o destino")
+	}
+	manifest, err := LoadManifest(statePath)
+	if err != nil {
+		t.Fatalf("manifesto: %v", err)
+	}
+	if _, ok := manifest.Files[".watchflow-mirror.json"]; ok {
+		t.Fatalf("o manifesto registra o próprio hash: %v", manifest.Files)
+	}
+	if _, ok := manifest.Files["nota.md"]; !ok {
+		t.Fatalf("nota.md deveria estar no manifesto: %v", manifest.Files)
+	}
+}
+
+func TestResolveStatePath(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "a")
+	target := filepath.Join(t.TempDir(), "b")
+	outside := filepath.Join(t.TempDir(), "estado.json")
+
+	cases := []struct {
+		name      string
+		stateFile string
+		wantAbs   string
+		wantRels  []string
+	}{
+		{"relativo ao destino", ".watchflow-mirror.json", filepath.Join(target, ".watchflow-mirror.json"), []string{".watchflow-mirror.json"}},
+		{"absoluto no destino", filepath.Join(target, "x", "m.json"), filepath.Join(target, "x", "m.json"), []string{"x/m.json"}},
+		{"absoluto na origem", filepath.Join(base, "m.json"), filepath.Join(base, "m.json"), []string{"m.json"}},
+		{"fora das duas pastas", outside, outside, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			abs, rels := resolveStatePath(base, target, tc.stateFile)
+			if abs != tc.wantAbs {
+				t.Errorf("abs = %s, esperava %s", abs, tc.wantAbs)
+			}
+			if strings.Join(rels, ",") != strings.Join(tc.wantRels, ",") {
+				t.Errorf("rels = %v, esperava %v", rels, tc.wantRels)
+			}
+		})
+	}
+}
+
+func gitForTest(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// #17: manifesto gravado dentro de um repositório Git vai para info/exclude e
+// não aparece como arquivo novo para o git.add.
+func TestExecuteManifestInsideGitRepoIsExcluded(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git não instalado")
+	}
+	src := t.TempDir()
+	dst := t.TempDir()
+	gitForTest(t, dst, "init", "-q")
+	writeTestFile(t, src, "nota.md", "oi")
+
+	action := &SyncAction{}
+	res, err := action.Execute(&providers.StepContext{
+		Context:    context.Background(),
+		BasePath:   src,
+		StepParams: map[string]interface{}{"target": dst},
+	})
+	if err != nil || !res.Success {
+		t.Fatalf("sync falhou: %v %+v", err, res)
+	}
+
+	exclude := readTestFile(t, dst, ".git/info/exclude")
+	if !strings.Contains(exclude, "\n/.watchflow-mirror.json\n") && !strings.HasPrefix(exclude, "/.watchflow-mirror.json\n") {
+		t.Fatalf("info/exclude sem o manifesto:\n%s", exclude)
+	}
+
+	out, err := exec.Command("git", "-C", dst, "status", "--porcelain", "--untracked-files=all").Output()
+	if err != nil {
+		t.Fatalf("git status: %v", err)
+	}
+	if strings.Contains(string(out), DefaultStateFile) {
+		t.Fatalf("manifesto aparece no git status:\n%s", out)
+	}
+	if !strings.Contains(string(out), "nota.md") {
+		t.Fatalf("nota.md deveria aparecer no git status:\n%s", out)
+	}
+
+	// Idempotente: uma segunda gravação não duplica a linha.
+	if err := addToInfoExclude(filepath.Join(dst, ".git"), "/.watchflow-mirror.json"); err != nil {
+		t.Fatalf("addToInfoExclude: %v", err)
+	}
+	if n := strings.Count(readTestFile(t, dst, ".git/info/exclude"), "/.watchflow-mirror.json"); n != 1 {
+		t.Fatalf("linha do manifesto repetida %d vezes", n)
+	}
+}
+
+func TestIsTrackedByGit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git não instalado")
+	}
+	repo := t.TempDir()
+	gitForTest(t, repo, "init", "-q")
+	writeTestFile(t, repo, "sub/m.json", "{}")
+	if isTrackedByGit(repo, "sub/m.json") {
+		t.Fatalf("arquivo não adicionado não deveria contar como rastreado")
+	}
+	gitForTest(t, repo, "add", "sub/m.json")
+	if !isTrackedByGit(repo, "sub/m.json") {
+		t.Fatalf("arquivo no índice deveria contar como rastreado")
 	}
 }

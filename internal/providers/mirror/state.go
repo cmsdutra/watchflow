@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	// DefaultStateFile é o nome padrão do manifesto de hashes salvo no diretório
-	// destino para viajar via Git entre múltiplas máquinas.
+	// DefaultStateFile é o nome padrão do manifesto de hashes, relativo ao
+	// diretório destino. O manifesto é estado local da máquina: dentro de um
+	// repositório Git, o mirror.sync o põe em .git/info/exclude (ver gitexclude.go).
 	DefaultStateFile = ".watchflow-mirror.json"
 
 	currentManifestVersion = 1
@@ -145,27 +146,29 @@ func writeFileAtomic(dest string, data []byte, perm os.FileMode) error {
 }
 
 // copyFileAtomic copia src para dest preservando permissões, usando escrita
-// atômica via arquivo temporário no diretório de destino.
-func copyFileAtomic(src, dest string) error {
+// atômica via arquivo temporário no diretório de destino. Devolve o sha256 dos
+// bytes efetivamente gravados em dest: se src mudar entre a varredura e a
+// cópia, é este hash (e não o da varredura) que descreve o destino.
+func copyFileAtomic(src, dest string) (string, error) {
 	info, err := os.Stat(src)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return err
+		return "", err
 	}
 
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = in.Close() }()
 
 	dir := filepath.Dir(dest)
 	tmp, err := os.CreateTemp(dir, ".watchflow-copy-*")
 	if err != nil {
-		return err
+		return "", err
 	}
 	tmpName := tmp.Name()
 	cleanup := true
@@ -175,25 +178,26 @@ func copyFileAtomic(src, dest string) error {
 		}
 	}()
 
-	if _, err := io.Copy(tmp, in); err != nil {
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmp, h), in); err != nil {
 		_ = tmp.Close()
-		return err
+		return "", err
 	}
 	if err := tmp.Chmod(info.Mode().Perm()); err != nil {
 		_ = tmp.Close()
-		return err
+		return "", err
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return err
+		return "", err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return "", err
 	}
 
 	if err := os.Rename(tmpName, dest); err != nil {
-		return err
+		return "", err
 	}
 	cleanup = false
-	return nil
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

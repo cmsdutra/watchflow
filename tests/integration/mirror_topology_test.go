@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/watchflow/watchflow/internal/config"
@@ -19,11 +20,15 @@ import (
 // TestMirror_HomeWorkMobileFullTopology simula a topologia real de uso com dois
 // repositórios Git independentes:
 //   - chaosRemote: cofre completo dos PCs (Casa e Trabalho), com notas .md, scripts e binários pesados.
-//   - liteRemote: cofre leve do celular, contendo apenas notas .md, scripts essenciais e o manifesto
-//     .watchflow-mirror.json que viaja via Git entre Casa e Trabalho.
+//   - liteRemote: cofre leve do celular, contendo apenas notas .md e scripts essenciais.
+//
+// O manifesto .watchflow-mirror.json é estado local de cada PC: fica em
+// .git/info/exclude e não viaja pelo Git (#17). Cada PC monta o seu na primeira
+// sincronização, feita com os dois cofres em dia.
 //
 // O cenário valida:
-//  1. Espelhamento seletivo inicial no PC Casa (binários ficam de fora do celular).
+//  1. Espelhamento seletivo inicial no PC Casa (binários ficam de fora do celular)
+//     e primeira sincronização do PC Trabalho.
 //  2. Edição, criação e deleção feitas no Celular convergindo no PC Trabalho sem tocar nos binários.
 //  3. Edição e novo binário no PC Trabalho convergindo no PC Casa e (só o .md) no Celular.
 //  4. Conflito real no mesmo .md entre Celular e PC Casa levando o watcher a CONFLICT_HALTED
@@ -74,8 +79,18 @@ func TestMirror_HomeWorkMobileFullTopology(t *testing.T) {
 	if pathExists(mobile.RootDir, "200_Estudos/apostila.pdf") || pathExists(mobile.RootDir, "400_Biblioteca/capa.png") {
 		t.Fatalf("binários pesados não deveriam existir no repositório do celular")
 	}
-	if !pathExists(mobile.RootDir, mirrorprovider.DefaultStateFile) {
-		t.Fatalf("manifesto %s deveria viajar via Git no repo lite", mirrorprovider.DefaultStateFile)
+	if pathExists(mobile.RootDir, mirrorprovider.DefaultStateFile) {
+		t.Fatalf("manifesto %s não deveria viajar via Git no repo lite", mirrorprovider.DefaultStateFile)
+	}
+
+	// PC Trabalho entra no par com os dois cofres em dia e monta o próprio manifesto.
+	workNode.mustRun(t, "lite", "lite-sync")
+	workNode.mustRun(t, "chaos", "chaos-sync")
+	if !pathExists(workLite.RootDir, mirrorprovider.DefaultStateFile) {
+		t.Fatalf("PC Trabalho deveria ter montado o próprio manifesto")
+	}
+	if out := workLite.MustRunGit("status", "--porcelain", "--untracked-files=all"); strings.Contains(out, mirrorprovider.DefaultStateFile) {
+		t.Fatalf("manifesto do PC Trabalho aparece no git status:\n%s", out)
 	}
 
 	// -------------------------------------------------------------------------
@@ -87,9 +102,9 @@ func TestMirror_HomeWorkMobileFullTopology(t *testing.T) {
 	mobile.CommitAll("mobile edits")
 	mobile.MustRunGit("push", "origin", "main")
 
-	// PC Trabalho puxa liteRemote primeiro (recebe edições do celular + manifesto atualizado),
-	// depois sincroniza workChaos (espelha bidirecionalmente com workLite e sobe para chaosRemote),
-	// e por fim sobe o manifesto atualizado de workLite para liteRemote.
+	// PC Trabalho puxa liteRemote primeiro (recebe edições do celular), depois
+	// sincroniza workChaos (espelha bidirecionalmente com workLite, usando o
+	// manifesto local como base, e sobe para chaosRemote).
 	workNode.mustRun(t, "lite", "lite-sync")
 	workNode.mustRun(t, "chaos", "chaos-sync")
 	workNode.mustRun(t, "chaos", "chaos-git-only")

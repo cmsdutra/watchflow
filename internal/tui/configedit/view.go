@@ -504,7 +504,7 @@ func wrap(s string, width int) []string {
 	}
 	var out []string
 	var cur strings.Builder
-	for _, word := range strings.Fields(s) {
+	for _, word := range splitLongWords(strings.Fields(s), width) {
 		if cur.Len() > 0 && lipgloss.Width(cur.String())+1+lipgloss.Width(word) > width {
 			out = append(out, cur.String())
 			cur.Reset()
@@ -516,6 +516,31 @@ func wrap(s string, width int) []string {
 	}
 	if cur.Len() > 0 {
 		out = append(out, cur.String())
+	}
+	return out
+}
+
+// splitLongWords corta em pedaços de até width colunas as palavras que não
+// cabem numa linha (ex.: caminhos absolutos em avisos), para não estourar a tela.
+func splitLongWords(words []string, width int) []string {
+	out := make([]string, 0, len(words))
+	for _, word := range words {
+		for lipgloss.Width(word) > width {
+			var piece strings.Builder
+			rest := []rune(word)
+			i := 0
+			for ; i < len(rest); i++ {
+				if lipgloss.Width(piece.String()+string(rest[i])) > width {
+					break
+				}
+				piece.WriteRune(rest[i])
+			}
+			out = append(out, piece.String())
+			word = string(rest[i:])
+		}
+		if word != "" {
+			out = append(out, word)
+		}
 	}
 	return out
 }

@@ -8,6 +8,16 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+#### Corrigido
+- **Conflito falso ao editar durante o espelho (#20):** o `mirror.sync` gravava no manifesto o hash da varredura, e não o do conteúdo copiado. Um arquivo salvo entre a varredura e a cópia deixava o destino com uma versão e o manifesto com o hash de outra; na execução seguinte nenhum lado batia com o manifesto, e o watcher parava em `CONFLICT_HALTED`. O manifesto agora registra o hash dos bytes copiados; a edição seguinte aparece como mudança de um lado só.
+- **Manifesto na origem era espelhado (#18):** com `state_file` absoluto dentro da pasta do watcher (a ponta do par bidirecional em que o manifesto compartilhado é a origem), um `include` amplo copiava o manifesto para o outro lado. O manifesto agora fica fora do espelho nas duas pastas, e o `exclude` manual deixa de ser necessário.
+- **Manifesto versionado pelo `git.add` (#17):** gravado dentro de um repositório Git, o manifesto vai para `.git/info/exclude`. Se já estiver rastreado, o log e o `config validate --lint` avisam e indicam a migração (README, seção do `mirror.sync`).
+- **Lint de pares de espelho (#19):** `only_on_local_changes` não é mais comparado (a assimetria é a configuração recomendada) e entradas de `exclude` que só cobrem o manifesto não contam como divergência. Em compensação, o lint avisa quando as duas pontas usam manifestos diferentes.
+- TUI: avisos com palavras maiores que a tela (ex.: caminhos absolutos) são quebrados em vez de estourar a largura.
+
+#### Alterado
+- O manifesto do `mirror.sync` deixa de viajar pelo Git: cada máquina mantém o seu. Uma máquina nova o monta na primeira sincronização, que deve ser feita com as duas pastas em dia.
+
 ---
 
 ## [0.6.1] - 2026-12-08
