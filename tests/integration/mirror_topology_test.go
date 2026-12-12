@@ -293,3 +293,46 @@ func pathExists(root, rel string) bool {
 	_, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
 	return err == nil
 }
+
+// newMirrorNodeWithPair monta os pipelines "chaos-pair" e "lite-pair", cada um
+// com mirror.sync para a outra ponta e o mesmo state_file.
+func newMirrorNodeWithPair(t *testing.T, chaosDir, liteDir, statePath string) *mirrorTestNode {
+	t.Helper()
+	node := newMirrorTestNode(t, "par", chaosDir, liteDir)
+
+	reg := providers.NewRegistry()
+	if err := gitprovider.Register(reg); err != nil {
+		t.Fatalf("git.Register: %v", err)
+	}
+	if err := mirrorprovider.Register(reg); err != nil {
+		t.Fatalf("mirror.Register: %v", err)
+	}
+	steps := func(target string) []config.Step {
+		return []config.Step{
+			{Action: "git.check_locks"},
+			{Action: "git.add"},
+			{Action: "git.commit", Params: map[string]interface{}{"message": "watchflow: auto-sync"}},
+			{Action: "git.safe_sync"},
+			{Action: "git.push"},
+			{Action: "mirror.sync", Params: map[string]interface{}{
+				"target":                target,
+				"direction":             "bidirectional",
+				"include":               []string{"**/*.md"},
+				"delete":                true,
+				"only_on_local_changes": true,
+				"state_file":            statePath,
+			}},
+		}
+	}
+	node.runner = pipeline.NewRunner(node.store, reg, &config.Config{
+		Watchers: []config.WatcherConfig{
+			{Name: "chaos", Path: chaosDir, ResolvedPath: chaosDir, Pipelines: []string{"chaos-pair"}},
+			{Name: "lite", Path: liteDir, ResolvedPath: liteDir, Pipelines: []string{"lite-pair"}},
+		},
+		Pipelines: map[string]config.Pipeline{
+			"chaos-pair": {Timeout: "30s", MaxRetries: 1, Steps: steps(liteDir)},
+			"lite-pair":  {Timeout: "30s", MaxRetries: 1, Steps: steps(chaosDir)},
+		},
+	})
+	return node
+}

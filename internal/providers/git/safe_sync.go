@@ -3,6 +3,8 @@ package git
 import (
 	"context"
 	"fmt"
+	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -183,7 +185,7 @@ func (a *SafeSyncAction) Execute(ctx *providers.StepContext) (*providers.StepRes
 	// A partir daqui a árvore pode ser reescrita (merge, fast-forward ou abort):
 	// a janela de supressão de eco precisa estar aberta ANTES da mutação.
 	planned := a.planEchoSuppression(ctx.Context, ctx.BasePath, remoteRef)
-	defer releaseEchoSuppression(planned)
+	defer planned.release()
 
 	// Caso A: Em sincronia perfeita
 	if behind == 0 && ahead == 0 {
@@ -216,6 +218,8 @@ func (a *SafeSyncAction) Execute(ctx *providers.StepContext) (*providers.StepRes
 		return &providers.StepResult{
 			Success: true,
 			Output:  fmt.Sprintf("fast-forward concluído com sucesso (%d commits integrados): %s", behind, ffOut),
+
+			PulledPaths: planned.files,
 		}, nil
 	}
 
@@ -226,6 +230,8 @@ func (a *SafeSyncAction) Execute(ctx *providers.StepContext) (*providers.StepRes
 		return &providers.StepResult{
 			Success: true,
 			Output:  fmt.Sprintf("merge de 3 vias concluído sem conflitos (%d remotos, %d locais): %s", behind, ahead, mergeOut),
+
+			PulledPaths: planned.files,
 		}, nil
 	}
 
@@ -259,40 +265,92 @@ func (a *SafeSyncAction) Execute(ctx *providers.StepContext) (*providers.StepRes
 	}, providers.ErrConflict
 }
 
-// planEchoSuppression calcula, ANTES de qualquer mutação, quais arquivos a
-// sincronização vai reescrever e abre a janela de supressão de eco para eles.
+// echoPlan descreve o que uma sincronização vai alterar na árvore de trabalho.
+type echoPlan struct {
+	base  string
+	files []string // relativos ao repositório, com '/'
+	dirs  []echoDir
+}
+
+// echoDir é uma pasta que a sincronização pode criar ou remover.
+type echoDir struct {
+	path    string
+	existed bool
+}
+
+// planEchoSuppression calcula, ANTES de qualquer mutação, quais arquivos e
+// pastas a sincronização vai alterar e abre a janela de supressão de eco.
 //
 // Suprimir depois do merge chega tarde: o kernel já emitiu os eventos enquanto
 // o git escrevia, e eles podem ter atravessado o filtro. Isso vale igualmente
 // para 'git merge --abort', que também reescreve a árvore — e cujo eco
 // realimentava o pipeline em repositórios com conflito.
-func (a *SafeSyncAction) planEchoSuppression(ctx context.Context, basePath, remoteRef string) []string {
-	diffOut, err := runGit(ctx, basePath, "diff", "--name-only", "HEAD", remoteRef)
-	if err != nil || strings.TrimSpace(diffOut) == "" {
-		return nil
+//
+// O diff precisa de duas opções para listar tudo o que muda no disco:
+//   - --no-renames: com a detecção de renames, um arquivo movido aparece só pelo
+//     caminho novo, e a remoção do antigo passava por edição do usuário;
+//   - -z: sem ela o git escapa e põe entre aspas os nomes com acento
+//     ("Mem\303\263ria.md"), que nunca casavam com o caminho do evento.
+func (a *SafeSyncAction) planEchoSuppression(ctx context.Context, basePath, remoteRef string) *echoPlan {
+	plan := &echoPlan{base: basePath}
+
+	diffOut, err := runGit(ctx, basePath, "diff", "--no-renames", "--name-status", "-z", "HEAD", remoteRef)
+	if err != nil {
+		return plan
 	}
 
-	var fullPaths []string
-	for _, f := range strings.Split(strings.TrimSpace(diffOut), "\n") {
-		if trimmed := strings.TrimSpace(f); trimmed != "" {
-			fullPaths = append(fullPaths, filepath.Join(basePath, trimmed))
+	// Formato: "<status>\0<caminho>\0" repetido.
+	fields := strings.Split(strings.TrimRight(diffOut, "\x00"), "\x00")
+	seenDirs := make(map[string]bool)
+	for i := 0; i+1 < len(fields); i += 2 {
+		status, rel := fields[i], fields[i+1]
+		plan.files = append(plan.files, rel)
+
+		// Só criação e remoção de arquivo podem criar ou remover pastas.
+		if status != "A" && status != "D" {
+			continue
+		}
+		for dir := path.Dir(rel); dir != "." && dir != "/" && !seenDirs[dir]; dir = path.Dir(dir) {
+			seenDirs[dir] = true
+			full := filepath.Join(basePath, filepath.FromSlash(dir))
+			_, statErr := os.Stat(full)
+			plan.dirs = append(plan.dirs, echoDir{path: full, existed: statErr == nil})
 		}
 	}
 
-	if len(fullPaths) > 0 {
-		normalizer.DefaultEchoSuppressor.SuppressMultiple(fullPaths, preOpSuppressWindow)
+	paths := plan.absFiles()
+	for _, d := range plan.dirs {
+		paths = append(paths, d.path)
 	}
-	return fullPaths
+	normalizer.DefaultEchoSuppressor.SuppressMultiple(paths, preOpSuppressWindow)
+	return plan
 }
 
-// releaseEchoSuppression encurta a janela aberta por planEchoSuppression assim
-// que a operação termina, deixando apenas o rabo curto necessário para os
-// últimos eventos em trânsito. Sem isso, uma janela longa engoliria edições
-// legítimas do usuário nos mesmos arquivos.
-func releaseEchoSuppression(paths []string) {
-	if len(paths) > 0 {
-		// Por conteúdo: se o usuário editou algum destes arquivos enquanto a
-		// sincronização rodava, o evento dele não pode ser confundido com eco.
-		normalizer.DefaultEchoSuppressor.SuppressContentMultiple(paths, echoTailWindow)
+func (p *echoPlan) absFiles() []string {
+	out := make([]string, 0, len(p.files)+len(p.dirs))
+	for _, rel := range p.files {
+		out = append(out, filepath.Join(p.base, filepath.FromSlash(rel)))
+	}
+	return out
+}
+
+// release encurta a janela aberta por planEchoSuppression assim que a operação
+// termina, deixando apenas o rabo curto necessário para os últimos eventos em
+// trânsito. Sem isso, uma janela longa engoliria edições legítimas do usuário
+// nos mesmos arquivos.
+func (p *echoPlan) release() {
+	// Por conteúdo: se o usuário editou algum destes arquivos enquanto a
+	// sincronização rodava, o evento dele não pode ser confundido com eco.
+	normalizer.DefaultEchoSuppressor.SuppressContentMultiple(p.absFiles(), echoTailWindow)
+
+	for _, d := range p.dirs {
+		_, err := os.Stat(d.path)
+		if exists := err == nil; exists == d.existed {
+			// A sincronização não criou nem removeu a pasta: um evento nela
+			// (ex.: o usuário a renomeou) é legítimo.
+			normalizer.DefaultEchoSuppressor.Release(d.path)
+			continue
+		}
+		normalizer.DefaultEchoSuppressor.Suppress(d.path, echoTailWindow)
 	}
 }

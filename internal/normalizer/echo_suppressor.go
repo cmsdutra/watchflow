@@ -118,6 +118,19 @@ func (s *EchoSuppressor) SuppressContentMultiple(paths []string, window time.Dur
 	}
 }
 
+// Release encerra já a supressão dos caminhos informados, sem esperar a janela.
+func (s *EchoSuppressor) Release(paths ...string) {
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		clean := canonicalPath(p)
+		s.mu.Lock()
+		delete(s.items, clean)
+		s.mu.Unlock()
+	}
+}
+
 // IsSuppressed verifica se o caminho informado está atualmente sob a janela de supressão de eco.
 func (s *EchoSuppressor) IsSuppressed(path string) bool {
 	if path == "" {
