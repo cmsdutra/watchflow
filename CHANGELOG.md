@@ -8,6 +8,13 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+#### Corrigido
+- **Pull tratado como edição local (#22):** a supressão de eco do `git.safe_sync` não cobria a remoção do caminho antigo de um arquivo movido, as pastas criadas ou removidas pelo pull nem os arquivos com acento no nome. Esses eventos viravam um job de edição local, que disparava o `mirror.sync` apesar de `only_on_local_changes` e, com os dois repositórios do par atualizados em momentos diferentes, parava os watchers em `CONFLICT_HALTED` sem haver conflito. No Windows, o aviso de escrita que o sistema emite na pasta quando algo muda dentro dela também deixou de contar como edição.
+- **Manifesto do espelho parado no tempo (#23):** quando os dois repositórios do par eram atualizados só por pull, o manifesto não registrava as versões novas, e a mudança seguinte de um lado só parecia conflito. Agora, ao pular o espelho por `only_on_local_changes`, o `mirror.sync` registra os arquivos trazidos pelo pull que já estão iguais nas duas pastas. Nada é copiado nem removido.
+
+#### Documentação
+- README: espelho com duas máquinas ligadas ao mesmo tempo e fim de linha igual nos dois repositórios do par.
+
 ---
 
 ## [0.7.0] - 2026-12-09

@@ -509,6 +509,28 @@ Um arquivo salvo enquanto o espelho roda não gera conflito: o manifesto registr
 o conteúdo que foi de fato copiado, e a edição seguinte aparece na próxima
 execução como mudança de um lado só.
 
+**Duas máquinas ligadas ao mesmo tempo.** Quando uma edita, a outra recebe os
+dois repositórios só por `pull`, e cada um no seu tempo: entre um e outro, as
+duas pastas ficam diferentes por alguns minutos, sem que ninguém tenha editado
+nada ali. Com `only_on_local_changes: true` nas duas pontas, o espelho não roda
+nesse intervalo, e o manifesto registra os arquivos trazidos pelo `pull` assim
+que as duas pastas ficam iguais. Se você editar algo no meio do caminho, só o que
+de fato mudou dos dois lados vira conflito.
+
+**Use o mesmo fim de linha nos dois repositórios.** O espelho compara bytes: a
+mesma nota em LF de um lado e em CRLF do outro conta como diferente e vira
+conflito ("criado nos dois lados com conteúdos diferentes"). É o que acontece
+quando só um dos repositórios tem `.gitattributes` e uma das máquinas é Windows.
+Versione nos **dois** a mesma regra:
+
+```gitattributes
+* text=auto eol=lf
+```
+
+A regra não reescreve o que já está em CRLF no repositório. Para achar esses
+arquivos, use `git ls-files --eol | grep i/crlf`; para converter, com as duas
+máquinas em dia, `git add --renormalize .` e um commit.
+
 **O manifesto é estado local da máquina, e não deve ser versionado.** Ele
 registra os hashes das duas pastas *naquela* máquina. Versionado, cada execução
 do espelho gera uma versão nova no histórico (que o celular também baixa), e com

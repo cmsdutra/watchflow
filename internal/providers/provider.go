@@ -30,6 +30,10 @@ type StepContext struct {
 	// por toda a duração do pipeline. As actions não devem readquiri-la, sob pena
 	// de auto-deadlock (sync.Mutex não é reentrante).
 	RepoLockHeld bool
+
+	// PulledPaths são os arquivos que steps anteriores do mesmo pipeline
+	// trouxeram do remoto (ver StepResult.PulledPaths).
+	PulledPaths []string
 }
 
 // StepResult encapsula o resultado estruturado da execução de um step.
@@ -41,6 +45,10 @@ type StepResult struct {
 	ErrorMessage  string
 	AffectedPaths []string
 	Output        string
+	// PulledPaths são os arquivos (relativos ao BasePath, com '/') que o step
+	// trouxe do remoto: não são edição local, mas mudaram o disco. O mirror.sync
+	// os usa para manter o manifesto em dia mesmo quando não espelha nada.
+	PulledPaths []string
 	// Warnings são pendências que o step conteve sem falhar: o pipeline segue
 	// e termina com sucesso, mas o watcher não fica HEALTHY enquanto houver
 	// algum. Ex.: arquivos mantidos fora do commit por nome inválido no Windows.

@@ -196,10 +196,21 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 	}
 
 	if params.onlyOnLocalChanges && len(ctx.ChangedFiles) == 0 {
+		output := "only_on_local_changes ativo sem alterações locais; espelhamento pulado"
+		updated, err := refreshManifest(runCtx, ctx, params)
+		switch {
+		case err != nil:
+			// Não derruba o pipeline: o pull já foi concluído, e o pior caso é
+			// uma base velha, que para em conflito sem sobrescrever nada.
+			logger.For("mirror").Warn("falha ao atualizar o manifesto após o pull",
+				slog.String("origem", ctx.BasePath), slog.Any("error", err))
+		case updated > 0:
+			output += fmt.Sprintf("; manifesto atualizado com %d arquivo(s) já iguais nas duas pastas", updated)
+		}
 		return &providers.StepResult{
 			Success: true,
 			Skipped: true,
-			Output:  "only_on_local_changes ativo sem alterações locais; espelhamento pulado",
+			Output:  output,
 		}, nil
 	}
 

@@ -156,6 +156,7 @@ func (r *Runner) ExecuteJob(ctx context.Context, job *queue.Job) (*RunResult, er
 
 	var (
 		lastOutput string
+		pulled     []string
 		failedStep string
 		stepErr    error
 		stepRes    *providers.StepResult
@@ -219,6 +220,7 @@ func (r *Runner) ExecuteJob(ctx context.Context, job *queue.Job) (*RunResult, er
 			LastOutput:   lastOutput,
 			Timestamp:    time.Now(),
 			RepoLockHeld: repoLockHeld,
+			PulledPaths:  pulled,
 		}
 
 		stepStart := time.Now()
@@ -253,6 +255,7 @@ func (r *Runner) ExecuteJob(ctx context.Context, job *queue.Job) (*RunResult, er
 			if res.Output != "" {
 				lastOutput = res.Output
 			}
+			pulled = append(pulled, res.PulledPaths...)
 		}
 	}
 
