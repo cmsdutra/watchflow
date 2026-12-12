@@ -139,6 +139,38 @@ func TestFilterNormalize(t *testing.T) {
 	}
 }
 
+// No Windows, mudar algo dentro de uma pasta gera WRITE na própria pasta.
+func TestFilterNormalize_DescartaEscritaEmPasta(t *testing.T) {
+	base := t.TempDir()
+	filter, err := NewFilter(base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	casos := []struct {
+		nome  string
+		op    watcher.EventOp
+		isDir bool
+		passa bool
+	}{
+		{"escrita em pasta", watcher.OpWrite, true, false},
+		{"escrita em arquivo", watcher.OpWrite, false, true},
+		{"pasta criada", watcher.OpCreate, true, true},
+		{"pasta removida", watcher.OpRemove, true, true},
+		{"pasta renomeada", watcher.OpRename, true, true},
+	}
+	for _, c := range casos {
+		t.Run(c.nome, func(t *testing.T) {
+			_, ok := filter.Normalize(watcher.FileEvent{
+				Path: filepath.Join(base, "item"), Op: c.op, IsDir: c.isDir,
+			})
+			if ok != c.passa {
+				t.Errorf("Normalize passou = %v, esperado %v", ok, c.passa)
+			}
+		})
+	}
+}
+
 func TestFilterProcessStream(t *testing.T) {
 	baseDir := "/home/caio/Chaos"
 	filter, err := NewFilter(baseDir, nil)

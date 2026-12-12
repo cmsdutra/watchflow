@@ -167,6 +167,13 @@ func (f *Filter) IgnoresDirContents(dir string) bool {
 // Normalize converte um FileEvent bruto em NormalizedEvent, descartando itens ignorados.
 // Retorna (nil, false) caso o evento deva ser suprimido.
 func (f *Filter) Normalize(event watcher.FileEvent) (*NormalizedEvent, bool) {
+	// O Windows emite WRITE na pasta sempre que algo muda dentro dela. Não é
+	// edição: a mudança real chega no evento do próprio item. Deixá-lo passar
+	// fazia um pull, ou um arquivo ignorado, parecer edição do usuário.
+	if event.IsDir && event.Op == watcher.OpWrite {
+		return nil, false
+	}
+
 	if f.ShouldIgnore(event.Path) {
 		return nil, false
 	}
