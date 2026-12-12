@@ -517,6 +517,15 @@ nesse intervalo, e o manifesto registra os arquivos trazidos pelo `pull` assim
 que as duas pastas ficam iguais. Se você editar algo no meio do caminho, só o que
 de fato mudou dos dois lados vira conflito.
 
+**Edições feitas enquanto o computador estava desligado.** Se uma nota mudou nos
+dois repositórios e depois só em um deles (no celular, por exemplo), cada pasta
+recebe por `pull` uma versão diferente ao religar. Antes de acusar conflito, o
+espelho consulta o histórico do Git: quando a versão de um lado já está no
+histórico do outro, só o outro avançou, e a versão dele é copiada. A versão
+substituída continua no histórico. Se os dois lados têm edições próprias, se o
+arquivo foi removido em um deles ou se uma das pastas não é um repositório Git, o
+espelho para em conflito, sem sobrescrever nada.
+
 **Use o mesmo fim de linha nos dois repositórios.** O espelho compara bytes: a
 mesma nota em LF de um lado e em CRLF do outro conta como diferente e vira
 conflito ("criado nos dois lados com conteúdos diferentes"). É o que acontece

@@ -283,6 +283,13 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 		Delete:    params.allowDelete,
 	})
 
+	if resolved := resolveByHistory(runCtx, plan, basePath, targetPath, filesA, filesB); len(resolved) > 0 {
+		logger.For("mirror").Info("divergência resolvida pelo histórico do Git: só um dos lados avançou",
+			slog.String("origem", basePath),
+			slog.String("destino", targetPath),
+			slog.Any("arquivos", resolved))
+	}
+
 	// Regra anti-data-loss: havendo qualquer conflito, aborta antes de tocar no disco.
 	if len(plan.Conflicts) > 0 {
 		msg := formatConflicts(plan.Conflicts)

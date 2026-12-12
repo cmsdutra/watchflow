@@ -245,3 +245,51 @@ func (n *mirrorTestNode) enqueue(t *testing.T, side, pipelineName string, change
 	}
 	return job
 }
+
+// TestMirror_EdicaoRecebidaComDaemonParado: com o daemon parado, outra máquina
+// publica uma nota nos dois repositórios do par e, depois, o celular a edita só
+// no lite. Ao religar, cada lado recebe por pull uma versão diferente, e as duas
+// pastas nunca estiveram iguais aqui. Só o lite avançou: não há conflito.
+func TestMirror_EdicaoRecebidaComDaemonParado(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		notaNova bool
+	}{{"nota nova", true}, {"nota existente", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			chaosRemote, liteRemote := testutil.NewBareRepo(t), testutil.NewBareRepo(t)
+			semeia := func(remote string) *testutil.GitSandbox {
+				sb := testutil.NewGitSandbox(t)
+				sb.WriteFile("base.md", "v1\n")
+				if !tc.notaNova {
+					sb.WriteFile("nota.md", "v0\n")
+				}
+				sb.CommitAll("inicial")
+				sb.MustRunGit("remote", "add", "origin", remote)
+				sb.MustRunGit("push", "-u", "origin", "main")
+				return sb
+			}
+			outroChaos, outroLite := semeia(chaosRemote), semeia(liteRemote)
+			chaos, lite := testutil.CloneRepo(t, chaosRemote), testutil.CloneRepo(t, liteRemote)
+			node := newMirrorPairNode(t, chaos.RootDir, lite.RootDir)
+			node.mustRunChanged(t, "chaos", "base.md")
+
+			publica := func(sb *testutil.GitSandbox, conteudo string) {
+				sb.WriteFile("nota.md", conteudo)
+				sb.CommitAll("edição")
+				sb.MustRunGit("push", "origin", "main")
+			}
+			publica(outroChaos, "v1\n")
+			publica(outroLite, "v1\n")
+			publica(outroLite, "v2 do celular\n")
+
+			node.mustRunChanged(t, "chaos")
+			node.mustRunChanged(t, "lite")
+			chaos.WriteFile("base.md", "edição local\n")
+			node.mustRunChanged(t, "chaos", "base.md")
+
+			if c, l := chaos.ReadFile("nota.md"), lite.ReadFile("nota.md"); c != "v2 do celular\n" || l != c {
+				t.Errorf("a edição do celular deveria estar nos dois lados: chaos=%q lite=%q", c, l)
+			}
+		})
+	}
+}

@@ -8,6 +8,10 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+#### Corrigido
+- **Conflito falso após período com o daemon parado:** quando outra máquina publicava uma nota nos dois repositórios do par e ela era depois editada em um só (por exemplo, no celular), o daemon, ao religar, recebia por pull uma versão diferente em cada pasta. Sem base comum no manifesto, o `mirror.sync` parava em `CONFLICT_HALTED`. Agora, antes de acusar conflito, ele consulta o histórico do Git: se a versão atual de um lado já está no histórico do outro, e não o contrário, só o outro avançou, e a versão dele é copiada. O conteúdo substituído está sempre num commit do lado vencedor. Edições independentes, remoções e casos ambíguos continuam parando em conflito.
+- Testes de integração do espelho não falham mais em Windows com `core.autocrlf=true`.
+
 ---
 
 ## [0.7.1] - 2026-12-12
