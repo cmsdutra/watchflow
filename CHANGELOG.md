@@ -8,6 +8,10 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+---
+
+## [0.8.0] - 2026-12-15
+
 #### Adicionado
 - **Resolvedor de conflitos do espelho (`conflict_resolver`):** o `mirror.sync` pode entregar os conflitos que o histórico do Git não explica a um programa escolhido por quem instala, pelo protocolo `watchflow.conflict-resolver/1` (pedido e resposta em JSON; seção "Resolvedor de conflitos do espelho" do README e esquema em `schemas/conflict-resolver.schema.json`). O pedido traz as versões de cada lado e a base, recuperada do histórico do Git pelo hash do manifesto. A resposta escolhe, por conflito, `take_a`, `take_b`, `write`, `delete` ou `halt`, e pode criar arquivos novos (ex.: cópia de conflito). Tudo ou nada: falha, tempo esgotado, resposta inválida ou um único `halt` param o espelho como antes, sem tocar no disco. Os lados são conferidos de novo antes de gravar, e a pasta do pedido fica guardada por 30 dias. Novo parâmetro `conflict_resolver_timeout` (padrão 60s).
 
@@ -160,7 +164,8 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 #### Corrigido
 - Retenção e truncamento do WAL do SQLite no encerramento gracioso, contenção entre workers, tratamento de disputa de ref remoto como falha transitória e proteção contra perda de arquivos criados em subdiretórios recém-criados.
 
-[Não lançado]: https://github.com/cmsdutra/watchflow/compare/v0.7.1...HEAD
+[Não lançado]: https://github.com/cmsdutra/watchflow/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/cmsdutra/watchflow/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/cmsdutra/watchflow/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/cmsdutra/watchflow/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/cmsdutra/watchflow/compare/v0.6.0...v0.6.1
