@@ -120,3 +120,44 @@ func gitOutput(ctx context.Context, dir string, stdin []byte, args ...string) ([
 	proc.HideConsole(cmd)
 	return cmd.Output()
 }
+
+// baseFromHistory procura, no histórico do Git de cada pasta, a versão de rel
+// cujo sha256 (na forma da cópia de trabalho, com os filtros de fim de linha)
+// é wantHash, a base do manifesto. Serve ao resolvedor externo, que precisa do
+// conteúdo da base para mesclar; sem Git ou sem a versão, devolve false.
+func baseFromHistory(ctx context.Context, dirs []string, rel, wantHash string) ([]byte, bool) {
+	for _, dir := range dirs {
+		out, err := gitOutput(ctx, dir, nil, "--literal-pathspecs", "log", "--format=", "--raw", "--no-abbrev",
+			"--no-renames", "--full-history", "-m", "HEAD", "--", rel)
+		if err != nil {
+			continue
+		}
+		seen := map[string]bool{}
+		tried := 0
+		for _, line := range strings.Split(string(out), "\n") {
+			meta, _, _ := strings.Cut(line, "\t")
+			f := strings.Fields(meta)
+			if len(f) < 5 {
+				continue
+			}
+			// O log vem do mais novo ao mais antigo; a versão nova de cada
+			// commit (f[3]) é a candidata. Blob só de zeros = arquivo removido.
+			blob := f[3]
+			if seen[blob] || strings.Trim(blob, "0") == "" {
+				continue
+			}
+			seen[blob] = true
+			if tried++; tried > maxBaseCandidates {
+				break
+			}
+			content, err := gitOutput(ctx, dir, nil, "cat-file", "--filters", "--path="+rel, blob)
+			if err != nil {
+				continue
+			}
+			if sum := sha256.Sum256(content); hex.EncodeToString(sum[:]) == wantHash {
+				return content, true
+			}
+		}
+	}
+	return nil, false
+}

@@ -95,6 +95,11 @@ var Actions = []ActionSpec{
 				Key: "only_on_local_changes", Label: "Só com alteração local", Kind: KindBool, Default: "false",
 				Help: "Pula o espelho nas execuções de pull_interval sem edição local.",
 			},
+			{
+				Key: "conflict_resolver", Label: "Resolvedor de conflitos", Kind: KindStringList, NotGlob: true,
+				Help: "Programa e argumentos que decidem os conflitos do espelho (protocolo watchflow.conflict-resolver/1). Recebe o pedido e a resposta como dois últimos argumentos. Vazio: conflito para o espelho.",
+			},
+			{Key: "conflict_resolver_timeout", Label: "Tempo do resolvedor", Kind: KindDuration, Default: "60s", Help: "Tempo máximo do resolvedor; esgotado, o espelho para em conflito."},
 			{Key: "state_file", Label: "Manifesto", Kind: KindText, Default: ".watchflow-mirror.json", Help: "Manifesto do espelho (estado local da máquina): relativo ao destino ou absoluto. Prefira um caminho fora dos repositórios."},
 		},
 	},

@@ -466,7 +466,7 @@ watchflow stop; watchflow start --detach            # Windows
 | `git.commit` | Cria o commit (nunca cria commits vazios) |
 | `git.safe_sync` | Sincroniza com o servidor de forma segura |
 | `git.push` | Envia os commits |
-| `mirror.sync` | Espelhamento seletivo bidirecional (ou unidirecional) de 3 vias entre a pasta vigiada e um diretório `target`, filtrando por `include`/`exclude` e parando em conflito (`CONFLICT_HALTED`) sem sobrescrever nada |
+| `mirror.sync` | Espelhamento seletivo bidirecional (ou unidirecional) de 3 vias entre a pasta vigiada e um diretório `target`, filtrando por `include`/`exclude` e parando em conflito (`CONFLICT_HALTED`) sem sobrescrever nada, salvo decisão do resolvedor de conflitos opcional (`conflict_resolver`) |
 
 **Nomes de arquivo que o Windows não aceita ficam fora do commit.** Um nome com
 espaço ou ponto no fim, com `< > : " | ? * \`, ou chamado `CON`, `PRN`, `AUX`,
@@ -563,6 +563,186 @@ Uma máquina nova monta o próprio manifesto na primeira sincronização. Faça 
 primeira sincronização com as duas pastas em dia (as duas atualizadas pelo
 `git pull`): o que diferir entre elas sem um manifesto como base para em conflito,
 sem sobrescrever nada.
+
+**Resolvedor de conflitos (opcional).** Por padrão, todo conflito do espelho
+para o watcher. Com `conflict_resolver`, o `mirror.sync` entrega os conflitos que
+o histórico do Git não explicou a um programa seu, que decide por regras suas
+(mesclar, ficar com um dos lados, guardar as duas versões…). O WatchFlow não
+conhece regra nenhuma: grava um pedido em JSON com as versões de cada lado e a
+base, roda o programa e aplica a resposta, que segue o protocolo
+`watchflow.conflict-resolver/1` (detalhes em [Resolvedor de conflitos do espelho](#resolvedor-de-conflitos-do-espelho-watchflowconflict-resolver1)).
+
+```yaml
+      - action: "mirror.sync"
+        params:
+          target: "~/espelho"
+          conflict_resolver: ["python3", "/caminho/do/resolvedor.py"]
+          conflict_resolver_timeout: "60s"
+```
+
+É tudo ou nada: se o programa falhar, demorar mais que o tempo, responder fora do
+protocolo ou mantiver um único conflito, o espelho para como antes, sem tocar no
+disco. As versões de cada lado, a base e a resposta ficam guardadas por 30 dias
+na pasta do pedido, ao lado do manifesto. Use o mesmo resolvedor nas duas pontas
+do par (o `config validate --lint` compara).
+
+### Resolvedor de conflitos do espelho (`watchflow.conflict-resolver/1`)
+
+O `mirror.sync` compara três versões de cada arquivo: a da última sincronização
+(a base, guardada no manifesto) e a atual de cada pasta do par. Quando as duas
+pastas mudaram o mesmo arquivo, e o histórico do Git não mostra que só uma delas
+avançou, há conflito. Sem resolvedor, o watcher para em `CONFLICT_HALTED`.
+
+Com `conflict_resolver`, o WatchFlow entrega esses conflitos a um programa seu.
+O WatchFlow não conhece regra nenhuma; o programa não grava nas pastas do par.
+A troca é por dois arquivos JSON.
+
+#### Configuração
+
+```yaml
+- action: "mirror.sync"
+  params:
+    target: "~/espelho"
+    conflict_resolver: ["python3", "/caminho/do/resolvedor.py", "--algum-argumento"]
+    conflict_resolver_timeout: "60s"   # padrão
+```
+
+- `conflict_resolver`: o programa e os argumentos fixos. O WatchFlow acrescenta
+  dois argumentos no fim: o caminho do pedido e o caminho onde gravar a
+  resposta. Os mesmos caminhos vão nas variáveis de ambiente
+  `WATCHFLOW_CONFLICT_REQUEST` e `WATCHFLOW_CONFLICT_RESPONSE`. O programa roda
+  com a pasta do watcher (lado A) como diretório atual.
+- Use o mesmo resolvedor nas duas pontas do par: o `config validate --lint`
+  avisa se divergirem.
+
+#### Pasta do pedido
+
+Cada rodada cria uma pasta própria:
+
+- ao lado do manifesto (`<pasta do state_file>/conflict-resolver/<data>-<aleatório>/`),
+  quando o manifesto fica fora das duas pastas do par, como recomendado;
+- senão, na pasta temporária do sistema (`watchflow-conflict-resolver/`).
+
+Ela guarda o pedido, a resposta, as versões de cada lado e a base. Não é apagada
+depois da rodada: serve de backup e de registro. Pastas com mais de 30 dias são
+removidas na rodada seguinte.
+
+O programa grava o conteúdo novo (ação `write`, arquivos extras) **dentro** desta
+pasta; caminhos que saem dela são recusados.
+
+#### Pedido (`request.json`)
+
+```json
+{
+  "protocol": "watchflow.conflict-resolver/1",
+  "created_at": "2026-12-15T10:00:00-03:00",
+  "watcher": "principal",
+  "workdir": "/…/conflict-resolver/20261215-100000-a1b2c3",
+  "a": { "root": "/…/principal" },
+  "b": { "root": "/…/espelhado" },
+  "conflicts": [
+    {
+      "id": "c001",
+      "path": "pasta/nota.md",
+      "kind": "modified_both",
+      "reason": "modificado nos dois lados desde a última sincronização",
+      "base": { "sha256": "…", "file": "c001/base" },
+      "a":    { "sha256": "…", "file": "c001/a" },
+      "b":    { "sha256": "…", "file": "c001/b" }
+    }
+  ]
+}
+```
+
+- `a` é a pasta do watcher que disparou o espelho; `b` é o `target`. Com
+  espelho bidirecional, os dois pipelines do par trocam os papéis: identifique
+  os lados por `root`, não pela letra.
+- `path` é relativo às duas raízes, sempre com `/`.
+- `kind`:
+
+  | `kind` | Situação |
+  |---|---|
+  | `modified_both` | os dois lados mudaram o arquivo desde a base |
+  | `created_both` | não havia base; o arquivo surgiu nos dois lados com conteúdos diferentes |
+  | `deleted_in_a` | removido em A, modificado em B |
+  | `deleted_in_b` | modificado em A, removido em B |
+
+- `base`, `a` e `b` são `null` quando a versão não existe (sem base, arquivo
+  removido naquele lado). `file` é relativo à pasta do pedido. A base pode vir
+  só com `sha256`, sem `file`: o manifesto conhece o hash, mas o conteúdo não
+  foi achado no histórico do Git de nenhuma das pastas.
+- As versões são cópias tiradas na varredura, conferidas pelo hash.
+
+#### Resposta (`response.json`)
+
+```json
+{
+  "protocol": "watchflow.conflict-resolver/1",
+  "decisions": [
+    {
+      "id": "c001",
+      "path": "pasta/nota.md",
+      "action": "write",
+      "file": "c001/final",
+      "extra_files": [
+        { "path": "pasta/nota (conflito).md", "file": "c001/b" }
+      ],
+      "rule": "notas: mesclar",
+      "note": "texto livre para o log"
+    }
+  ]
+}
+```
+
+Uma decisão por conflito, com o mesmo `id` e o mesmo `path` do pedido.
+
+| `action` | Efeito nos dois lados |
+|---|---|
+| `take_a` | fica a versão de A; se A não tem o arquivo, ele sai dos dois |
+| `take_b` | o mesmo, com B |
+| `write` | fica o conteúdo de `file` (obrigatório, dentro da pasta do pedido) |
+| `delete` | o arquivo sai dos dois lados |
+| `halt` | não resolver: o espelho para em conflito |
+
+`extra_files` (opcional, em qualquer ação menos `halt`) cria arquivos novos nos
+dois lados, por exemplo uma cópia de conflito. Cada `path` precisa ser relativo,
+com `/`, coberto pelo `include`/`exclude` do passo e ainda inexistente nas duas
+pastas. `rule` e `note` são informativos e vão para o log.
+
+O esquema JSON das duas mensagens está em
+[`schemas/conflict-resolver.schema.json`](schemas/conflict-resolver.schema.json).
+
+#### Garantias
+
+- **Tudo ou nada.** Se o programa terminar com código diferente de zero, passar
+  de `conflict_resolver_timeout`, não gravar a resposta, gravá-la fora do
+  protocolo (campo desconhecido, decisão faltando, `id` errado, caminho que sai
+  da pasta do pedido) ou pedir `halt` para um único conflito, nenhum conflito é
+  resolvido: o watcher para em `CONFLICT_HALTED`, como sem resolvedor, e a
+  mensagem de erro diz o motivo.
+- **Conferência antes de gravar.** Se alguma das pastas mudou um arquivo do
+  conflito enquanto o programa decidia, nada é gravado e o job é refeito.
+- **Manifesto.** Recebe o hash dos bytes gravados; a rodada seguinte não vê
+  conflito.
+- **Eco.** A gravação respeita `suppress_echo`, como as cópias comuns.
+
+#### Um resolvedor mínimo
+
+Fica sempre com a versão de A e guarda a de B numa cópia ao lado:
+
+```python
+import json, os, sys
+pedido, resposta = sys.argv[-2], sys.argv[-1]
+req = json.load(open(pedido, encoding="utf-8"))
+decisoes = []
+for c in req["conflicts"]:
+    d = {"id": c["id"], "path": c["path"], "action": "take_a"}
+    if c["a"] and c["b"]:
+        raiz, ext = os.path.splitext(c["path"])
+        d["extra_files"] = [{"path": f"{raiz} (conflito){ext}", "file": c["b"]["file"]}]
+    decisoes.append(d)
+json.dump({"protocol": req["protocol"], "decisions": decisoes}, open(resposta, "w", encoding="utf-8"))
+```
 
 ---
 

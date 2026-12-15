@@ -51,12 +51,15 @@ type parsedParams struct {
 	pruneEmptyDirs     bool
 	suppressEcho       bool
 	onlyOnLocalChanges bool
+	// resolver é o comando do resolvedor externo de conflitos (vazio = desligado).
+	resolver        []string
+	resolverTimeout time.Duration
 }
 
 var syncParams = []string{
 	"target", "include", "exclude", "direction",
 	"state_file", "delete", "prune_empty_dirs", "suppress_echo",
-	"only_on_local_changes",
+	"only_on_local_changes", "conflict_resolver", "conflict_resolver_timeout",
 }
 
 // ParamNames devolve os parâmetros aceitos pela action.
@@ -162,6 +165,29 @@ func parseParams(params map[string]interface{}) (*parsedParams, error) {
 			return nil, fmt.Errorf("parâmetro 'only_on_local_changes' deve ser um booleano")
 		}
 		out.onlyOnLocalChanges = b
+	}
+
+	if rawRes, ok := params["conflict_resolver"]; ok {
+		list, err := toStringSlice(rawRes, "conflict_resolver")
+		if err != nil {
+			return nil, err
+		}
+		if len(list) > 0 && strings.TrimSpace(list[0]) == "" {
+			return nil, fmt.Errorf("parâmetro 'conflict_resolver': o primeiro item (programa) não pode ser vazio")
+		}
+		out.resolver = list
+	}
+
+	if rawTimeout, ok := params["conflict_resolver_timeout"]; ok {
+		s, ok := rawTimeout.(string)
+		if !ok {
+			return nil, fmt.Errorf("parâmetro 'conflict_resolver_timeout' deve ser uma duração (ex.: 60s)")
+		}
+		d, err := time.ParseDuration(strings.TrimSpace(s))
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("parâmetro 'conflict_resolver_timeout' inválido '%s' (ex.: 60s)", s)
+		}
+		out.resolverTimeout = d
 	}
 
 	// Compila os globs na validação para rejeitar erros de sintaxe já no 'config validate'.
@@ -290,9 +316,38 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 			slog.Any("arquivos", resolved))
 	}
 
+	// Conflitos restantes vão ao resolvedor externo, se houver um configurado.
+	// Ele resolve todos ou nenhum (ver resolver.go).
+	var resolution *resolverOutcome
+	var resolverFailure string
+	if len(plan.Conflicts) > 0 && len(params.resolver) > 0 {
+		out, transient, resErr := runConflictResolver(runCtx, params, ctx.WatcherName, statePath, basePath, targetPath,
+			plan.Conflicts, manifest.Files, filesA, filesB, matcher)
+		switch {
+		case resErr == nil:
+			resolution = out
+			plan.Conflicts = nil
+		case transient:
+			return &providers.StepResult{
+				Success:      false,
+				TransientErr: true,
+				ErrorMessage: resErr.Error(),
+			}, resErr
+		default:
+			resolverFailure = resErr.Error()
+			logger.For("mirror").Warn("resolvedor de conflitos não resolveu; o espelho para em conflito",
+				slog.String("origem", basePath),
+				slog.String("destino", targetPath),
+				slog.String("erro", resolverFailure))
+		}
+	}
+
 	// Regra anti-data-loss: havendo qualquer conflito, aborta antes de tocar no disco.
 	if len(plan.Conflicts) > 0 {
 		msg := formatConflicts(plan.Conflicts)
+		if resolverFailure != "" {
+			msg += " [" + resolverFailure + "]"
+		}
 		return &providers.StepResult{
 			Success:      false,
 			ConflictErr:  true,
@@ -305,7 +360,15 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 	stateExists := stateStatErr == nil
 	stateUnchanged := stateExists && mapsEqual(manifest.Files, plan.NextState)
 
-	if !plan.HasChanges() && stateUnchanged {
+	if resolution != nil {
+		// Confere os lados antes de qualquer gravação do plano: se algo mudou
+		// enquanto o resolvedor decidia, nada é gravado e o job é refeito.
+		if err := verifyResolverTargets(resolution, basePath, targetPath); err != nil {
+			return &providers.StepResult{Success: false, TransientErr: true, ErrorMessage: err.Error()}, err
+		}
+	}
+
+	if !plan.HasChanges() && stateUnchanged && resolution == nil {
 		return &providers.StepResult{
 			Success: true,
 			Skipped: true,
@@ -380,6 +443,19 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 		affected = append(affected, rel)
 	}
 
+	if resolution != nil {
+		written, err := applyResolverWrites(resolution, basePath, targetPath, params, plan.NextState)
+		affected = append(affected, written...)
+		if err != nil {
+			return &providers.StepResult{Success: false, ErrorMessage: err.Error()}, err
+		}
+		logger.For("mirror").Info("conflitos resolvidos pelo resolvedor externo",
+			slog.String("origem", basePath),
+			slog.String("destino", targetPath),
+			slog.String("pedido", resolution.workdir),
+			slog.Any("decisoes", resolution.summary))
+	}
+
 	if len(changedDuringCopy) > 0 {
 		logger.For("mirror").Info("arquivos alterados durante o espelhamento; manifesto registra o conteúdo copiado",
 			slog.String("origem", basePath),
@@ -409,6 +485,10 @@ func (a *SyncAction) Execute(ctx *providers.StepContext) (*providers.StepResult,
 
 	output := fmt.Sprintf("espelhamento concluído (A→B: %d, B→A: %d, del A: %d, del B: %d)",
 		len(plan.CopyAtoB), len(plan.CopyBtoA), len(plan.DeleteA), len(plan.DeleteB))
+	if resolution != nil {
+		output += fmt.Sprintf("; resolvedor: %d conflito(s) resolvido(s), pedido em %s",
+			len(resolution.summary), resolution.workdir)
+	}
 
 	return &providers.StepResult{
 		Success:       true,

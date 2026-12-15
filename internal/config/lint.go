@@ -52,7 +52,7 @@ var stepOrderRules = []struct{ first, then, why string }{
 // mirrorCompared são os parâmetros de mirror.sync comparados entre as duas
 // pontas de um par. only_on_local_changes fica de fora: a assimetria (true só
 // no cofre principal) é a configuração recomendada.
-var mirrorCompared = []string{"include", "exclude", "direction", "delete", "prune_empty_dirs"}
+var mirrorCompared = []string{"include", "exclude", "direction", "delete", "prune_empty_dirs", "conflict_resolver", "conflict_resolver_timeout"}
 
 // Lint devolve os avisos da configuração, em ordem estável. cfg deve ter
 // passado por LoadBytes (defaults aplicados).
