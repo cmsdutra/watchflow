@@ -10,7 +10,7 @@ import (
 )
 
 func TestFilterShouldIgnore(t *testing.T) {
-	baseDir := "/home/caio/Chaos"
+	baseDir := "/home/usuario/Cofre"
 
 	userPatterns := []string{
 		".obsidian/workspace*",
@@ -75,7 +75,7 @@ func TestFilterShouldIgnore(t *testing.T) {
 }
 
 func TestPathTraversalProtection(t *testing.T) {
-	baseDir := "/home/caio/Chaos"
+	baseDir := "/home/usuario/Cofre"
 	filter, err := NewFilter(baseDir, nil)
 	if err != nil {
 		t.Fatalf("falha ao instanciar filtro: %v", err)
@@ -84,8 +84,8 @@ func TestPathTraversalProtection(t *testing.T) {
 	// Caminhos fora do diretório raiz devem ser sumariamente descartados
 	traversalPaths := []string{
 		"/etc/passwd",
-		"/home/caio/OutroDiretorio/nota.md",
-		"/home/caio/Chaos/../OutroDiretorio/nota.md",
+		"/home/usuario/OutroDiretorio/nota.md",
+		"/home/usuario/Cofre/../OutroDiretorio/nota.md",
 	}
 
 	for _, p := range traversalPaths {
@@ -96,7 +96,7 @@ func TestPathTraversalProtection(t *testing.T) {
 }
 
 func TestFilterNormalize(t *testing.T) {
-	baseDir := "/home/caio/Chaos"
+	baseDir := "/home/usuario/Cofre"
 	filter, err := NewFilter(baseDir, nil)
 	if err != nil {
 		t.Fatalf("falha ao instanciar filtro: %v", err)
@@ -172,7 +172,7 @@ func TestFilterNormalize_DescartaEscritaEmPasta(t *testing.T) {
 }
 
 func TestFilterProcessStream(t *testing.T) {
-	baseDir := "/home/caio/Chaos"
+	baseDir := "/home/usuario/Cofre"
 	filter, err := NewFilter(baseDir, nil)
 	if err != nil {
 		t.Fatalf("falha ao instanciar filtro: %v", err)
@@ -220,7 +220,7 @@ func TestInvalidGlobPattern(t *testing.T) {
 }
 
 func TestFilterGetters(t *testing.T) {
-	baseDir := "/home/caio/Chaos"
+	baseDir := "/home/usuario/Cofre"
 	filter, err := NewFilter(baseDir, []string{"custom/*"})
 	if err != nil {
 		t.Fatalf("falha ao instanciar filtro: %v", err)
@@ -235,7 +235,7 @@ func TestFilterGetters(t *testing.T) {
 }
 
 func BenchmarkShouldIgnore(t *testing.B) {
-	baseDir := "/home/caio/Chaos"
+	baseDir := "/home/usuario/Cofre"
 	filter, _ := NewFilter(baseDir, []string{".obsidian/workspace*", "*.bak"})
 	testPath := filepath.Join(baseDir, "Sub", "Diretorio", "Nota.md")
 
