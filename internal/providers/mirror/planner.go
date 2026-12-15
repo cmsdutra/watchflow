@@ -26,7 +26,25 @@ type PlanOptions struct {
 type Conflict struct {
 	RelPath string
 	Reason  string
+	// Kind classifica o conflito para o resolvedor externo (ver resolver.go).
+	Kind ConflictKind
 }
+
+// ConflictKind é o tipo do conflito, estável entre versões: faz parte do
+// protocolo do resolvedor externo.
+type ConflictKind string
+
+// Tipos de conflito do espelho bidirecional.
+const (
+	// ConflictModifiedBoth: os dois lados mudaram o arquivo desde a base.
+	ConflictModifiedBoth ConflictKind = "modified_both"
+	// ConflictCreatedBoth: o arquivo não tinha base e surgiu nos dois lados com conteúdos diferentes.
+	ConflictCreatedBoth ConflictKind = "created_both"
+	// ConflictDeletedInA: removido na origem (A) e modificado no destino (B).
+	ConflictDeletedInA ConflictKind = "deleted_in_a"
+	// ConflictDeletedInB: modificado na origem (A) e removido no destino (B).
+	ConflictDeletedInB ConflictKind = "deleted_in_b"
+)
 
 // SyncPlan consolida todas as operações calculadas em memória antes de tocar
 // qualquer arquivo no disco. Se len(Conflicts) > 0, nenhuma operação deve ser
@@ -100,6 +118,7 @@ func planBidirectional(plan *SyncPlan, rel, hBase, hA, hB string, allowDelete bo
 			plan.Conflicts = append(plan.Conflicts, Conflict{
 				RelPath: rel,
 				Reason:  "criado nos dois lados com conteúdos diferentes",
+				Kind:    ConflictCreatedBoth,
 			})
 		}
 		return
@@ -139,15 +158,16 @@ func planBidirectional(plan *SyncPlan, rel, hBase, hA, hB string, allowDelete bo
 
 	default:
 		// Ambos divergiram de hBase (edição simultânea ou edição vs. deleção).
-		reason := "modificado nos dois lados desde a última sincronização"
+		reason, kind := "modificado nos dois lados desde a última sincronização", ConflictModifiedBoth
 		if hA == "" {
-			reason = "removido na origem e modificado no destino"
+			reason, kind = "removido na origem e modificado no destino", ConflictDeletedInA
 		} else if hB == "" {
-			reason = "modificado na origem e removido no destino"
+			reason, kind = "modificado na origem e removido no destino", ConflictDeletedInB
 		}
 		plan.Conflicts = append(plan.Conflicts, Conflict{
 			RelPath: rel,
 			Reason:  reason,
+			Kind:    kind,
 		})
 	}
 }

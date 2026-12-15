@@ -32,7 +32,7 @@ const (
 	KindChoice
 	// KindInt é um inteiro.
 	KindInt
-	// KindStringList é uma lista de textos (globs, na prática).
+	// KindStringList é uma lista de textos (globs, salvo campo com NotGlob).
 	KindStringList
 	// KindPipelineRefs é uma lista de nomes de pipelines existentes.
 	KindPipelineRefs
@@ -86,6 +86,8 @@ type Field struct {
 	Required bool
 	// Help é o texto de ajuda exibido abaixo do formulário.
 	Help string
+	// NotGlob indica lista que não é de globs (ex.: argumentos de um comando).
+	NotGlob bool
 	// Check valida um valor escalar isolado. Opcional.
 	Check func(value string) error
 }
@@ -133,7 +135,7 @@ func (f *Field) Validate(value string) error {
 // ValidateItem valida um item de um campo do tipo lista. Nas listas do schema
 // (ignore, include, exclude) todo item é um padrão glob.
 func (f *Field) ValidateItem(item string) error {
-	if f.Kind != KindStringList {
+	if f.Kind != KindStringList || f.NotGlob {
 		return nil
 	}
 	return ValidateGlob(item)

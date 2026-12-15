@@ -66,7 +66,9 @@ func CloneRepo(t testing.TB, source string) *GitSandbox {
 	if err == nil {
 		dir = realDir
 	}
-	cmd := exec.Command("git", "clone", source, dir)
+	// O autocrlf precisa valer já no checkout: com o padrão do Git for Windows, o
+	// clone nasceria em CRLF, e os testes comparam conteúdo byte a byte.
+	cmd := exec.Command("git", "clone", "-c", "core.autocrlf=false", source, dir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("falha ao clonar repo '%s': %v (%s)", source, err, string(out))
 	}

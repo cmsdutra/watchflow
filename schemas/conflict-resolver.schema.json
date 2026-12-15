@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "watchflow.conflict-resolver/1",
+  "title": "Protocolo do resolvedor de conflitos do WatchFlow",
+  "description": "Pedido (request.json) gravado pelo mirror.sync e resposta (response.json) gravada pelo resolvedor. Ver conflict-resolver.md.",
+  "$defs": {
+    "protocol": { "const": "watchflow.conflict-resolver/1" },
+    "relpath": { "type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*\\\\)(?!\\.\\.?(/|$))(?!.*/\\.\\.?(/|$)).+$" },
+    "version": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["sha256"],
+      "properties": {
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "file": { "$ref": "#/$defs/relpath" }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "created_at", "workdir", "a", "b", "conflicts"],
+      "properties": {
+        "protocol": { "$ref": "#/$defs/protocol" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "watcher": { "type": "string" },
+        "workdir": { "type": "string" },
+        "a": { "$ref": "#/$defs/side" },
+        "b": { "$ref": "#/$defs/side" },
+        "conflicts": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/conflict" } }
+      }
+    },
+    "side": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["root"],
+      "properties": { "root": { "type": "string" } }
+    },
+    "conflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "path", "kind", "reason", "base", "a", "b"],
+      "properties": {
+        "id": { "type": "string" },
+        "path": { "$ref": "#/$defs/relpath" },
+        "kind": { "enum": ["modified_both", "created_both", "deleted_in_a", "deleted_in_b"] },
+        "reason": { "type": "string" },
+        "base": { "$ref": "#/$defs/version" },
+        "a": { "$ref": "#/$defs/version" },
+        "b": { "$ref": "#/$defs/version" }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "decisions"],
+      "properties": {
+        "protocol": { "$ref": "#/$defs/protocol" },
+        "decisions": { "type": "array", "items": { "$ref": "#/$defs/decision" } }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "path", "action"],
+      "properties": {
+        "id": { "type": "string" },
+        "path": { "$ref": "#/$defs/relpath" },
+        "action": { "enum": ["take_a", "take_b", "write", "delete", "halt"] },
+        "file": { "$ref": "#/$defs/relpath" },
+        "extra_files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "file"],
+            "properties": { "path": { "$ref": "#/$defs/relpath" }, "file": { "$ref": "#/$defs/relpath" } }
+          }
+        },
+        "rule": { "type": "string" },
+        "note": { "type": "string" }
+      },
+      "if": { "properties": { "action": { "const": "write" } } },
+      "then": { "required": ["file"] },
+      "else": { "not": { "required": ["file"] } }
+    }
+  },
+  "oneOf": [{ "$ref": "#/$defs/request" }, { "$ref": "#/$defs/response" }]
+}

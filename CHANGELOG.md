@@ -8,6 +8,13 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+#### Adicionado
+- **Resolvedor de conflitos do espelho (`conflict_resolver`):** o `mirror.sync` pode entregar os conflitos que o histórico do Git não explica a um programa escolhido por quem instala, pelo protocolo `watchflow.conflict-resolver/1` (pedido e resposta em JSON; seção "Resolvedor de conflitos do espelho" do README e esquema em `schemas/conflict-resolver.schema.json`). O pedido traz as versões de cada lado e a base, recuperada do histórico do Git pelo hash do manifesto. A resposta escolhe, por conflito, `take_a`, `take_b`, `write`, `delete` ou `halt`, e pode criar arquivos novos (ex.: cópia de conflito). Tudo ou nada: falha, tempo esgotado, resposta inválida ou um único `halt` param o espelho como antes, sem tocar no disco. Os lados são conferidos de novo antes de gravar, e a pasta do pedido fica guardada por 30 dias. Novo parâmetro `conflict_resolver_timeout` (padrão 60s).
+
+#### Corrigido
+- **Conflito falso após período com o daemon parado:** quando outra máquina publicava uma nota nos dois repositórios do par e ela era depois editada em um só (por exemplo, no celular), o daemon, ao religar, recebia por pull uma versão diferente em cada pasta. Sem base comum no manifesto, o `mirror.sync` parava em `CONFLICT_HALTED`. Agora, antes de acusar conflito, ele consulta o histórico do Git: se a versão atual de um lado já está no histórico do outro, e não o contrário, só o outro avançou, e a versão dele é copiada. O conteúdo substituído está sempre num commit do lado vencedor. Edições independentes, remoções e casos ambíguos continuam parando em conflito.
+- Testes de integração do espelho não falham mais em Windows com `core.autocrlf=true`.
+
 ---
 
 ## [0.7.1] - 2026-12-12
